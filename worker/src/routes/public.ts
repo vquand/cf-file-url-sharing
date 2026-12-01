@@ -1,7 +1,9 @@
 import { Hono } from "hono";
+import { checkSecurityDns } from "../lib/dns";
 import { isItemExpired } from "../lib/expire";
 import { htmlResponse, logError } from "../lib/headers";
 import { isValidId } from "../lib/id";
+import { fetchUrlScanScreenshot } from "../lib/scanner";
 import { renderGonePage } from "../pages/gone";
 import { renderLoadingPage } from "../pages/loading";
 import { renderNotFoundPage } from "../pages/notfound";
@@ -67,7 +69,46 @@ publicRoutes.get("/api/resolve/:id", async (c) => {
     });
   }
 
+  const hostname = new URL(row.target_url).hostname;
+  const dns = await checkSecurityDns(hostname);
+  if (dns.blocked) {
+    return c.json({
+      state: "warn",
+      url: row.target_url,
+      report: {
+        verdict: "malicious",
+        malicious: true,
+        source: "dns",
+        categories: ["Malware / Phishing"],
+        phishing: [],
+        domain: hostname,
+        message: "Blocked by Cloudflare 1.1.1.1 Security DNS (malware/phishing)",
+      } satisfies ScanReport,
+    });
+  }
+
   return c.json({ state: "ok", url: row.target_url });
+});
+
+publicRoutes.get("/s/:id{[0-9A-Za-z]{8}}/shot", async (c) => {
+  const id = c.req.param("id");
+  const row = await c.env.DB.prepare(
+    "SELECT status, expires_at, scan_uuid, scan_status FROM items WHERE id = ?",
+  )
+    .bind(id)
+    .first<Pick<ItemRow, "status" | "expires_at" | "scan_uuid" | "scan_status">>();
+
+  if (
+    !row ||
+    row.status !== "active" ||
+    isItemExpired(row) ||
+    !row.scan_uuid ||
+    (row.scan_status !== "malicious" && row.scan_status !== "suspicious")
+  ) {
+    return c.text("Not found", 404);
+  }
+
+  return fetchUrlScanScreenshot(c.env, row.scan_uuid);
 });
 
 publicRoutes.on(["GET", "HEAD"], "/m/:id{[0-9A-Za-z]{8}}", async (c) => {

@@ -5,6 +5,7 @@ import { htmlResponse, logError } from "./lib/headers";
 import { renderNotFoundPage } from "./pages/notfound";
 import { linksRoutes } from "./routes/links";
 import { publicRoutes } from "./routes/public";
+import { scanAndUsageRoutes } from "./routes/scan";
 import { videosRoutes } from "./routes/videos";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -28,6 +29,7 @@ app.use("/api/*", async (c, next) => {
 
 app.route("/api", linksRoutes);
 app.route("/api", videosRoutes);
+app.route("/api", scanAndUsageRoutes);
 app.route("/", publicRoutes);
 
 app.notFound((c) => {

@@ -1,5 +1,6 @@
 import type { ItemRow } from "../types";
 import { logError, logInfo } from "./headers";
+import { refreshPendingItemScans } from "./scanner";
 
 const STALE_UPLOADING_MS = 6 * 3600 * 1000;
 const TOMBSTONE_RETENTION_MS = 30 * 24 * 3600 * 1000;
@@ -84,6 +85,12 @@ export async function runExpiryCron(env: Env, now = Date.now()): Promise<{ expir
     .run();
 
   const purged = purgeRes.meta.changes ?? 0;
-  logInfo("cron_expiry_done", { expired, purged });
+  let scansRefreshed = 0;
+  try {
+    scansRefreshed = await refreshPendingItemScans(env, 20);
+  } catch (err) {
+    logError("cron_scan_refresh_failed", err);
+  }
+  logInfo("cron_expiry_done", { expired, purged, scans_refreshed: scansRefreshed });
   return { expired, purged };
 }

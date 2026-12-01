@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { tombstoneItem } from "../lib/expire";
 import { logError, logInfo } from "../lib/headers";
 import { generateId, isValidId } from "../lib/id";
+import { refreshPendingItemScans, submitAndSaveItemScan } from "../lib/scanner";
 import { parseHttpUrl, parseTtlHours, ttlHoursToMs } from "../lib/ttl";
 import type { ItemRow, OwnerItemDto, ScanReport } from "../types";
 
@@ -98,12 +99,16 @@ linksRoutes.post("/links", async (c) => {
       .run();
   });
 
+  c.executionCtx.waitUntil(submitAndSaveItemScan(c.env, id, targetUrl));
   logInfo("link_created", { id, ttl_hours: ttlHours });
   const shortUrl = new URL(`/${id}`, c.req.url).toString();
   return c.json({ id, short_url: shortUrl, expires_at: expiresAt }, 201);
 });
 
 linksRoutes.get("/items", async (c) => {
+  await refreshPendingItemScans(c.env, 5).catch((err) => {
+    logError("refresh_pending_scans_failed", err);
+  });
   const now = Date.now();
   const { results } = await c.env.DB.prepare(
     `SELECT * FROM items

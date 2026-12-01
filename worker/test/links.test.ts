@@ -1,6 +1,6 @@
 import { createExecutionContext, createScheduledController, SELF, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { runExpiryCron } from "../src/lib/expire";
 import { isValidId } from "../src/lib/id";
@@ -10,6 +10,26 @@ const AUTH = { Authorization: "Bearer test-owner-token-1234567890" };
 describe("M1 Worker core", () => {
   beforeEach(async () => {
     await env.DB.exec("DELETE FROM items;");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith("https://security.cloudflare-dns.com/")) {
+        return new Response(JSON.stringify({ Status: 0, Answer: [{ data: "93.184.216.34" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/urlscanner/v2/scan")) {
+        return new Response(JSON.stringify({ result: { uuid: "11111111-2222-3333-4444-555555555555" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("Not mocked: " + url, { status: 500 });
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("rejects unauthorized owner API requests with 401", async () => {
