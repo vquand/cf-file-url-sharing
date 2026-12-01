@@ -82,6 +82,38 @@ struct FfprobeStream {
     height: Option<u32>,
 }
 
+pub(crate) fn select_prep_strategy(
+    vcodec: Option<&str>,
+    acodec: Option<&str>,
+    ext: &str,
+) -> (bool, PrepStrategy) {
+    let is_h264_ok = vcodec == Some("h264") && matches!(acodec, None | Some("aac") | Some("mp3"));
+    let is_webm_ok = matches!(vcodec, Some("vp9") | Some("av1") | Some("vp8"))
+        && matches!(acodec, None | Some("opus") | Some("vorbis"));
+
+    if is_h264_ok {
+        (true, PrepStrategy::RemuxMp4)
+    } else if is_webm_ok {
+        if ext.eq_ignore_ascii_case("webm") {
+            (true, PrepStrategy::DirectUpload)
+        } else {
+            (true, PrepStrategy::RemuxWebm)
+        }
+    } else {
+        (false, PrepStrategy::TranscodeMp4)
+    }
+}
+
+pub(crate) fn compute_compression_bitrates(target_max_bytes: u64, duration_s: f64) -> (u64, u64) {
+    let dur = duration_s.max(1.0);
+    let target_bytes = (target_max_bytes as f64) * 0.92;
+    let total_bps = (target_bytes * 8.0) / dur;
+    let audio_kbps = if total_bps < 300_000.0 { 64 } else { 96 };
+    let video_kbps =
+        ((total_bps - (audio_kbps as f64 * 1000.0)) / 1000.0).clamp(120.0, 8000.0) as u64;
+    (video_kbps, audio_kbps)
+}
+
 pub async fn probe_video(path: &Path) -> Result<VideoProbe> {
     let out = Command::new("ffprobe")
         .args([
@@ -125,22 +157,7 @@ pub async fn probe_video(path: &Path) -> Result<VideoProbe> {
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
 
-    let is_h264_ok = vcodec.as_deref() == Some("h264")
-        && matches!(acodec.as_deref(), None | Some("aac") | Some("mp3"));
-    let is_webm_ok = matches!(vcodec.as_deref(), Some("vp9") | Some("av1") | Some("vp8"))
-        && matches!(acodec.as_deref(), None | Some("opus") | Some("vorbis"));
-
-    let (browser_friendly, strategy) = if is_h264_ok {
-        (true, PrepStrategy::RemuxMp4)
-    } else if is_webm_ok {
-        if ext == "webm" {
-            (true, PrepStrategy::DirectUpload)
-        } else {
-            (true, PrepStrategy::RemuxWebm)
-        }
-    } else {
-        (false, PrepStrategy::TranscodeMp4)
-    };
+    let (browser_friendly, strategy) = select_prep_strategy(vcodec.as_deref(), acodec.as_deref(), &ext);
 
     Ok(VideoProbe {
         duration_s,
@@ -251,11 +268,8 @@ pub async fn prepare_video_for_upload(
         .unwrap_or(0);
 
     if let Some(target_max) = compress_to_bytes {
-        let dur = probe.duration_s.unwrap_or(10.0).max(1.0);
-        let target_bytes = (target_max as f64) * 0.92;
-        let total_bps = (target_bytes * 8.0) / dur;
-        let audio_kbps = if total_bps < 300_000.0 { 64 } else { 96 };
-        let video_kbps = ((total_bps - (audio_kbps as f64 * 1000.0)) / 1000.0).clamp(120.0, 8000.0) as u64;
+        let dur = probe.duration_s.unwrap_or(10.0);
+        let (video_kbps, audio_kbps) = compute_compression_bitrates(target_max, dur);
         let out = dir.join(format!("compressed-{stamp}.mp4"));
 
         let vbit = format!("{video_kbps}k");
@@ -451,4 +465,40 @@ async fn run_ffmpeg_with_progress(
         return Err(anyhow!("ffmpeg exited with status {status}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_expected_prep_strategies() {
+        assert_eq!(
+            select_prep_strategy(Some("h264"), Some("aac"), "mov"),
+            (true, PrepStrategy::RemuxMp4)
+        );
+        assert_eq!(
+            select_prep_strategy(Some("vp9"), Some("opus"), "webm"),
+            (true, PrepStrategy::DirectUpload)
+        );
+        assert_eq!(
+            select_prep_strategy(Some("av1"), Some("opus"), "mkv"),
+            (true, PrepStrategy::RemuxWebm)
+        );
+        assert_eq!(
+            select_prep_strategy(Some("hevc"), Some("aac"), "mp4"),
+            (false, PrepStrategy::TranscodeMp4)
+        );
+    }
+
+    #[test]
+    fn clamps_compression_bitrates_within_safe_bounds() {
+        let (v_low, a_low) = compute_compression_bitrates(1_000_000, 1000.0);
+        assert_eq!(a_low, 64);
+        assert_eq!(v_low, 120);
+
+        let (v_high, a_high) = compute_compression_bitrates(500_000_000, 5.0);
+        assert_eq!(a_high, 96);
+        assert_eq!(v_high, 8000);
+    }
 }

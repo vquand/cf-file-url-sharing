@@ -249,4 +249,136 @@ describe("M3 Scanning & Usage", () => {
     expect(u.analytics_available).toBe(false);
     expect(u.analytics_error).toContain("502");
   });
+
+  it("checks pending URL Scan inline on /api/resolve/:id and saves finished verdict", async () => {
+    const scanUuid = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff";
+    const now = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO items (id, kind, status, ttl_hours, target_url, scan_uuid, scan_status, created_at, expires_at)
+       VALUES ('PendSc01', 'url', 'active', 24, 'https://fresh-phish.example.test/login', ?, 'pending', ?, ?)`,
+    )
+      .bind(scanUuid, now, now + 3600_000)
+      .run();
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith(`/urlscanner/v2/result/${scanUuid}`)) {
+        return new Response(
+          JSON.stringify({
+            page: { domain: "fresh-phish.example.test", ip: "198.51.100.9", country: "NL", title: "Sign in" },
+            meta: { processors: { phishing: ["Credential Harvest"] } },
+            verdicts: { overall: { malicious: true } },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("not mocked", { status: 404 });
+    });
+
+    const res = await SELF.fetch("http://example.com/api/resolve/PendSc01");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      state: string;
+      report: { malicious: boolean; source: string };
+    };
+    expect(body.state).toBe("warn");
+    expect(body.report.malicious).toBe(true);
+    expect(body.report.source).toBe("urlscanner");
+
+    // Allow waitUntil D1 update to flush before verifying persisted row
+    await new Promise((r) => setTimeout(r, 25));
+    const saved = await env.DB.prepare("SELECT scan_status FROM items WHERE id = 'PendSc01'").first<{
+      scan_status: string;
+    }>();
+    expect(saved?.scan_status).toBe("malicious");
+  });
+
+  it("times out >10 minute stuck 404 pending scans so newer items are not starved", async () => {
+    const now = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO items (id, kind, status, ttl_hours, target_url, scan_uuid, scan_status, created_at, expires_at)
+       VALUES ('Stuck001', 'url', 'active', 24, 'https://dead-host.example.test/', 'cccccccc-1111-2222-3333-444444444444', 'pending', ?, ?)`,
+    )
+      .bind(now - 11 * 60_000, now + 3600_000)
+      .run();
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("Not found", { status: 404 }));
+
+    const res = await SELF.fetch("http://example.com/api/items", { headers: AUTH });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      items: Array<{ id: string; scan_status: string; scan_report: { message?: string } | null }>;
+    };
+    expect(body.items[0].id).toBe("Stuck001");
+    expect(body.items[0].scan_status).toBe("error");
+    expect(body.items[0].scan_report?.message).toBe("URL scan timed out");
+  });
+
+  it("skips 1.1.1.1 Security DNS fetch for IPv4/IPv6 literal URLs", async () => {
+    const now = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO items (id, kind, status, ttl_hours, target_url, created_at, expires_at)
+       VALUES ('IpLit001', 'url', 'active', 24, 'http://203.0.113.10:8080/test', ?, ?)`,
+    )
+      .bind(now, now + 3600_000)
+      .run();
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const res = await SELF.fetch("http://example.com/api/resolve/IpLit001");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ state: "ok", url: "http://203.0.113.10:8080/test" });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("aggregates multi-day multi-bucket R2 storage rows and computes overage", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/subscriptions")) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: [{ state: "Paid", price: 5, rate_plan: { id: "workers_paid", public_name: "Workers Paid" } }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/graphql")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              viewer: {
+                accounts: [
+                  {
+                    r2StorageAdaptiveGroups: [
+                      { dimensions: { date: "2026-12-01", bucketName: "cfshare-videos" }, max: { payloadSize: 20_000_000_000, metadataSize: 0 } },
+                      { dimensions: { date: "2026-12-01", bucketName: "other-bucket" }, max: { payloadSize: 10_000_000_000, metadataSize: 0 } },
+                      { dimensions: { date: "2026-12-02", bucketName: "cfshare-videos" }, max: { payloadSize: 10_000_000_000, metadataSize: 0 } },
+                    ],
+                    r2OperationsAdaptiveGroups: [],
+                    workersInvocationsAdaptive: [],
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("not mocked", { status: 404 });
+    });
+
+    const res = await SELF.fetch("http://example.com/api/usage?refresh=1", { headers: AUTH });
+    expect(res.status).toBe(200);
+    const u = (await res.json()) as {
+      meters: {
+        r2_storage_gb_month: { used: number; projected_month_end: number; overage_cost_usd_estimate: number };
+      };
+      total_estimated_overage_usd: number;
+    };
+    // Day 1 sum = 30 GB, Day 2 = 10 GB -> average = 20 GB (> 10 GB included -> 10 GB * $0.015 = $0.15)
+    expect(u.meters.r2_storage_gb_month.projected_month_end).toBe(20);
+    expect(u.meters.r2_storage_gb_month.used).toBeGreaterThan(0);
+    expect(u.meters.r2_storage_gb_month.overage_cost_usd_estimate).toBe(0.15);
+    expect(u.total_estimated_overage_usd).toBe(0.15);
+  });
 });

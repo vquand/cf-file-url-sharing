@@ -5,6 +5,7 @@ use rand::RngCore as _;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use futures::channel::mpsc as fmpsc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -254,9 +255,9 @@ async fn run_cmd_stream(
     args: &[&str],
     cwd: &Path,
     stdin_data: Option<&str>,
-    tx: &mpsc::UnboundedSender<WizardEvent>,
+    tx: &fmpsc::UnboundedSender<WizardEvent>,
 ) -> Result<(bool, String)> {
-    let _ = tx.send(WizardEvent::Log(format!("$ {} {}", program, args.join(" "))));
+    let _ = tx.unbounded_send(WizardEvent::Log(format!("$ {} {}", program, args.join(" "))));
 
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -308,7 +309,7 @@ async fn run_cmd_stream(
     while let Some(line) = line_rx.recv().await {
         combined.push_str(&line);
         combined.push('\n');
-        let _ = tx.send(WizardEvent::Log(line));
+        let _ = tx.unbounded_send(WizardEvent::Log(line));
     }
 
     let status = child.wait().await?;
@@ -319,17 +320,17 @@ pub async fn run_setup_wizard(
     cfg: AppConfig,
     existing_api_token: Option<String>,
     cf_api_token: String,
-    tx: mpsc::UnboundedSender<WizardEvent>,
+    tx: fmpsc::UnboundedSender<WizardEvent>,
 ) {
     let res = run_setup_wizard_inner(cfg, existing_api_token, cf_api_token, &tx).await;
-    let _ = tx.send(WizardEvent::Finished(res.map_err(|e| e.to_string())));
+    let _ = tx.unbounded_send(WizardEvent::Finished(res.map_err(|e| e.to_string())));
 }
 
 async fn run_setup_wizard_inner(
     cfg: AppConfig,
     existing_api_token: Option<String>,
     cf_api_token: String,
-    tx: &mpsc::UnboundedSender<WizardEvent>,
+    tx: &fmpsc::UnboundedSender<WizardEvent>,
 ) -> Result<WizardOutcome> {
     let worker_dir = PathBuf::from(&cfg.worker_dir);
     if !worker_dir.join("wrangler.jsonc").exists() {
@@ -340,7 +341,7 @@ async fn run_setup_wizard_inner(
     }
 
     if !check_node_and_npm() {
-        let _ = tx.send(WizardEvent::StepState {
+        let _ = tx.unbounded_send(WizardEvent::StepState {
             idx: 0,
             status: StepStatus::Failed,
         });
@@ -350,29 +351,29 @@ async fn run_setup_wizard_inner(
     }
 
     // Step 1: npm install if node_modules missing
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 0,
         status: StepStatus::Running,
     });
     if worker_dir.join("node_modules").exists() {
-        let _ = tx.send(WizardEvent::Log("node_modules already exists, skipping npm install".into()));
+        let _ = tx.unbounded_send(WizardEvent::Log("node_modules already exists, skipping npm install".into()));
     } else {
         let (ok, _) = run_cmd_stream("npm", &["install"], &worker_dir, None, tx).await?;
         if !ok {
-            let _ = tx.send(WizardEvent::StepState {
+            let _ = tx.unbounded_send(WizardEvent::StepState {
                 idx: 0,
                 status: StepStatus::Failed,
             });
             return Err(anyhow!("npm install failed"));
         }
     }
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 0,
         status: StepStatus::Done,
     });
 
     // Step 2: wrangler login if whoami fails
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 1,
         status: StepStatus::Running,
     });
@@ -381,13 +382,13 @@ async fn run_setup_wizard_inner(
             .await?;
     let mut final_whoami = whoami_out;
     if !logged_in {
-        let _ = tx.send(WizardEvent::Log(
+        let _ = tx.unbounded_send(WizardEvent::Log(
             "Opening browser for Cloudflare login…".into(),
         ));
         let (login_ok, _) =
             run_cmd_stream("npx", &["--yes", "wrangler", "login"], &worker_dir, None, tx).await?;
         if !login_ok {
-            let _ = tx.send(WizardEvent::StepState {
+            let _ = tx.unbounded_send(WizardEvent::StepState {
                 idx: 1,
                 status: StepStatus::Failed,
             });
@@ -397,7 +398,7 @@ async fn run_setup_wizard_inner(
             run_cmd_stream("npx", &["--yes", "wrangler", "whoami", "--json"], &worker_dir, None, tx)
                 .await?;
         if !ok2 {
-            let _ = tx.send(WizardEvent::StepState {
+            let _ = tx.unbounded_send(WizardEvent::StepState {
                 idx: 1,
                 status: StepStatus::Failed,
             });
@@ -405,31 +406,31 @@ async fn run_setup_wizard_inner(
         }
         final_whoami = out2;
     }
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 1,
         status: StepStatus::Done,
     });
 
     // Step 3: Account ID
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 2,
         status: StepStatus::Running,
     });
     let account_id = parse_account_id_from_whoami(&final_whoami).ok_or_else(|| {
-        let _ = tx.send(WizardEvent::StepState {
+        let _ = tx.unbounded_send(WizardEvent::StepState {
             idx: 2,
             status: StepStatus::Failed,
         });
         anyhow!("Could not parse Cloudflare account ID from wrangler whoami")
     })?;
-    let _ = tx.send(WizardEvent::Log(format!("Detected account ID: {account_id}")));
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::Log(format!("Detected account ID: {account_id}")));
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 2,
         status: StepStatus::Done,
     });
 
     // Step 4: R2 bucket + D1 db
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 3,
         status: StepStatus::Running,
     });
@@ -442,7 +443,7 @@ async fn run_setup_wizard_inner(
     )
     .await?;
     if !r2_ok && !r2_out.to_lowercase().contains("already exists") {
-        let _ = tx.send(WizardEvent::StepState {
+        let _ = tx.unbounded_send(WizardEvent::StepState {
             idx: 3,
             status: StepStatus::Failed,
         });
@@ -473,7 +474,7 @@ async fn run_setup_wizard_inner(
         )
         .await?;
         if !d1_create_ok {
-            let _ = tx.send(WizardEvent::StepState {
+            let _ = tx.unbounded_send(WizardEvent::StepState {
                 idx: 3,
                 status: StepStatus::Failed,
             });
@@ -483,7 +484,7 @@ async fn run_setup_wizard_inner(
     }
 
     let db_uuid = db_uuid.ok_or_else(|| {
-        let _ = tx.send(WizardEvent::StepState {
+        let _ = tx.unbounded_send(WizardEvent::StepState {
             idx: 3,
             status: StepStatus::Failed,
         });
@@ -500,13 +501,13 @@ async fn run_setup_wizard_inner(
         Some(cfg.plan_override.as_worker_var()),
     )?;
     tokio::fs::write(&wrangler_path, patched).await?;
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 3,
         status: StepStatus::Done,
     });
 
     // Step 5: R2 lifecycle
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 4,
         status: StepStatus::Running,
     });
@@ -533,17 +534,17 @@ async fn run_setup_wizard_inner(
     )
     .await?;
     if !lc_ok && !lc_out.to_lowercase().contains("already") {
-        let _ = tx.send(WizardEvent::Log(
+        let _ = tx.unbounded_send(WizardEvent::Log(
             "Warning: lifecycle rule returned non-zero (may already exist)".into(),
         ));
     }
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 4,
         status: StepStatus::Done,
     });
 
     // Step 6: Remote D1 migrations
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 5,
         status: StepStatus::Running,
     });
@@ -556,19 +557,19 @@ async fn run_setup_wizard_inner(
     )
     .await?;
     if !mig_ok {
-        let _ = tx.send(WizardEvent::StepState {
+        let _ = tx.unbounded_send(WizardEvent::StepState {
             idx: 5,
             status: StepStatus::Failed,
         });
         return Err(anyhow!("Remote D1 migrations failed"));
     }
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 5,
         status: StepStatus::Done,
     });
 
     // Step 7: Deploy Worker first so initial secret put targets an existing script
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 6,
         status: StepStatus::Running,
     });
@@ -581,7 +582,7 @@ async fn run_setup_wizard_inner(
     )
     .await?;
     if !dep_ok {
-        let _ = tx.send(WizardEvent::StepState {
+        let _ = tx.unbounded_send(WizardEvent::StepState {
             idx: 6,
             status: StepStatus::Failed,
         });
@@ -590,13 +591,13 @@ async fn run_setup_wizard_inner(
     let worker_url = parse_workers_dev_url(&dep_out)
         .or_else(|| (!cfg.worker_url.trim().is_empty()).then(|| cfg.worker_url.clone()))
         .ok_or_else(|| anyhow!("Deploy succeeded but workers.dev URL could not be parsed"))?;
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 6,
         status: StepStatus::Done,
     });
 
     // Step 8: API_TOKEN secret
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 7,
         status: StepStatus::Running,
     });
@@ -612,27 +613,27 @@ async fn run_setup_wizard_inner(
     )
     .await?;
     if !sec1_ok {
-        let _ = tx.send(WizardEvent::StepState {
+        let _ = tx.unbounded_send(WizardEvent::StepState {
             idx: 7,
             status: StepStatus::Failed,
         });
         return Err(anyhow!("Failed to set API_TOKEN secret"));
     }
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 7,
         status: StepStatus::Done,
     });
 
     // Step 9: CF_API_TOKEN secret (if supplied)
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 8,
         status: StepStatus::Running,
     });
     if cf_api_token.trim().is_empty() {
-        let _ = tx.send(WizardEvent::Log(
+        let _ = tx.unbounded_send(WizardEvent::Log(
             "CF_API_TOKEN is empty — skipping (paste it in Connection settings for URL Scanner & Usage analytics)".into(),
         ));
-        let _ = tx.send(WizardEvent::StepState {
+        let _ = tx.unbounded_send(WizardEvent::StepState {
             idx: 8,
             status: StepStatus::Skipped,
         });
@@ -646,27 +647,27 @@ async fn run_setup_wizard_inner(
         )
         .await?;
         if !sec2_ok {
-            let _ = tx.send(WizardEvent::StepState {
+            let _ = tx.unbounded_send(WizardEvent::StepState {
                 idx: 8,
                 status: StepStatus::Failed,
             });
             return Err(anyhow!("Failed to set CF_API_TOKEN secret"));
         }
-        let _ = tx.send(WizardEvent::StepState {
+        let _ = tx.unbounded_send(WizardEvent::StepState {
             idx: 8,
             status: StepStatus::Done,
         });
     }
 
     // Step 10: Verify /api/health
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 9,
         status: StepStatus::Running,
     });
     let api = ApiClient::new(&worker_url, &api_token)?;
     api.health().await.context("verifying /api/health")?;
-    let _ = tx.send(WizardEvent::Log(format!("Verified {worker_url}/api/health OK")));
-    let _ = tx.send(WizardEvent::StepState {
+    let _ = tx.unbounded_send(WizardEvent::Log(format!("Verified {worker_url}/api/health OK")));
+    let _ = tx.unbounded_send(WizardEvent::StepState {
         idx: 9,
         status: StepStatus::Done,
     });
@@ -681,7 +682,7 @@ async fn run_setup_wizard_inner(
 
 pub async fn rotate_api_token(
     worker_dir: &Path,
-    tx: &mpsc::UnboundedSender<WizardEvent>,
+    tx: &fmpsc::UnboundedSender<WizardEvent>,
 ) -> Result<String> {
     if !worker_dir.join("wrangler.jsonc").exists() {
         return Err(anyhow!("wrangler.jsonc not found in {}", worker_dir.display()));

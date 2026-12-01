@@ -26,12 +26,20 @@ pub struct AppShell {
 }
 
 impl AppShell {
-    pub fn new(shared: Entity<SharedState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        shared: Entity<SharedState>,
+        initial_arg: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         let share_tab = cx.new(|cx| ShareTab::new(shared.clone(), window, cx));
         let shared_tab = cx.new(|cx| SharedTab::new(shared.clone(), window, cx));
         let settings_tab = cx.new(|cx| SettingsTab::new(shared.clone(), window, cx));
 
+        if let Some(arg) = initial_arg {
+            share_tab.update(cx, |tab, cx| tab.stage_external_input(&arg, window, cx));
+        }
         share_tab.update(cx, |tab, cx| tab.focus_input(window, cx));
 
         let sub = cx.subscribe(&share_tab, |this, _, ev: &AppNotify, cx| {
@@ -49,6 +57,12 @@ impl AppShell {
             settings_tab,
             _subs: vec![sub],
         }
+    }
+
+    pub fn open_external_arg(&mut self, arg: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab(0, window, cx);
+        self.share_tab
+            .update(cx, |tab, cx| tab.stage_external_input(arg, window, cx));
     }
 
     pub fn select_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -94,9 +108,16 @@ impl Render for AppShell {
             .bg(p.bg)
             .text_color(p.fg)
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|_, _: &CloseWindow, window, cx| {
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                if this.shared_tab.update(cx, |t, cx| t.dismiss_overlay(cx)) {
+                    return;
+                }
+                if this.share_tab.read(cx).has_active_upload()
+                    || this.settings_tab.read(cx).is_wizard_running()
+                {
+                    return;
+                }
                 window.remove_window();
-                cx.quit();
             }))
             .when(self.active_tab == 0, |this| {
                 this.key_context("ShareTab").on_action(cx.listener(
@@ -108,25 +129,20 @@ impl Render for AppShell {
             })
             .when(client_decorated, |this| {
                 this.child(
-                    TitleBar::new()
-                        .on_close_window(|_, window, cx| {
-                            window.remove_window();
-                            cx.quit();
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(p.accent))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.fg)
-                                        .child("cfshare"),
-                                ),
-                        ),
+                    TitleBar::new().child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(p.accent))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.fg)
+                                    .child("cfshare"),
+                            ),
+                    ),
                 )
             })
             .child(
@@ -139,19 +155,21 @@ impl Render for AppShell {
                     .border_b_1()
                     .border_color(p.border)
                     .bg(p.card)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2p5()
-                            .child(div().w(px(10.)).h(px(10.)).rounded_full().bg(p.accent))
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("cfshare"),
-                            ),
-                    )
+                    .when(!client_decorated, |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2p5()
+                                .child(div().w(px(10.)).h(px(10.)).rounded_full().bg(p.accent))
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::BOLD)
+                                        .child("cfshare"),
+                                ),
+                        )
+                    })
                     .child(
                         TabBar::new("main-tabs")
                             .segmented()

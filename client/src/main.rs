@@ -17,6 +17,7 @@ use state::SharedState;
 use std::io::Write as _;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::net::UnixListener;
 use ui::{AppShell, CloseWindow};
 use ui::share_tab::PasteToShare;
@@ -29,9 +30,13 @@ fn instance_socket_path() -> PathBuf {
     base.join("cfshare.sock")
 }
 
-fn try_activate_existing_instance(sock: &PathBuf) -> bool {
+fn try_activate_existing_instance(sock: &PathBuf, arg: Option<&str>) -> bool {
     if let Ok(mut stream) = UnixStream::connect(sock) {
-        let _ = stream.write_all(b"activate\n");
+        let msg = match arg {
+            Some(a) => format!("open:{a}\n"),
+            None => "activate\n".to_string(),
+        };
+        let _ = stream.write_all(msg.as_bytes());
         return true;
     }
     let _ = std::fs::remove_file(sock);
@@ -40,13 +45,23 @@ fn try_activate_existing_instance(sock: &PathBuf) -> bool {
 
 fn start_single_instance_listener(
     sock: PathBuf,
-) -> futures::channel::mpsc::UnboundedReceiver<()> {
+) -> futures::channel::mpsc::UnboundedReceiver<Option<String>> {
     let (tx, rx) = futures::channel::mpsc::unbounded();
     runtime::tokio_handle().spawn(async move {
         if let Ok(listener) = UnixListener::bind(&sock) {
             loop {
-                if let Ok((_stream, _)) = listener.accept().await {
-                    let _ = tx.unbounded_send(());
+                if let Ok((stream, _)) = listener.accept().await {
+                    let mut line = String::new();
+                    let mut reader = BufReader::new(stream);
+                    let arg = match reader.read_line(&mut line).await {
+                        Ok(_) => line
+                            .trim()
+                            .strip_prefix("open:")
+                            .map(|s| s.to_string())
+                            .filter(|s| !s.is_empty()),
+                        Err(_) => None,
+                    };
+                    let _ = tx.unbounded_send(arg);
                 }
             }
         }
@@ -55,8 +70,12 @@ fn start_single_instance_listener(
 }
 
 fn main() {
+    let initial_arg = std::env::args()
+        .nth(1)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let sock = instance_socket_path();
-    if try_activate_existing_instance(&sock) {
+    if try_activate_existing_instance(&sock, initial_arg.as_deref()) {
         return;
     }
     let mut activate_rx = start_single_instance_listener(sock.clone());
@@ -73,9 +92,6 @@ fn main() {
             KeyBinding::new("ctrl-v", PasteToShare, Some("ShareTab")),
             KeyBinding::new("escape", CloseWindow, None),
         ]);
-        cx.on_action(|_: &CloseWindow, cx| {
-            cx.quit();
-        });
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -99,15 +115,21 @@ fn main() {
             ..TitleBar::window_options()
         };
 
-        let (win_handle, _) = open_window(opts, cx, |window, cx| {
-            cx.new(|cx| AppShell::new(shared.clone(), window, cx))
+        let (win_handle, app_shell) = open_window(opts, cx, |window, cx| {
+            let init = initial_arg.clone();
+            cx.new(|cx| AppShell::new(shared.clone(), init, window, cx))
         })
         .expect("failed to open cfshare window");
 
         cx.spawn(async move |cx| {
-            while let Some(()) = activate_rx.next().await {
-                let _ = win_handle.update(cx, |_, window, _| {
+            while let Some(arg) = activate_rx.next().await {
+                let _ = win_handle.update(cx, |_, window, cx| {
                     window.activate_window();
+                    if let Some(target) = arg.as_deref() {
+                        app_shell.update(cx, |shell, cx| {
+                            shell.open_external_arg(target, window, cx);
+                        });
+                    }
                 });
             }
         })

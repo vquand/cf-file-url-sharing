@@ -128,6 +128,9 @@ impl ShareTab {
                     }
                 }
                 InputEvent::PressEnter { .. } => {
+                    if this.active_upload.is_some() || this.busy_label.is_some() {
+                        return;
+                    }
                     if this.staged_url.is_some() {
                         this.shorten_staged_url(cx);
                     } else if this.staged_video.is_some() {
@@ -178,16 +181,24 @@ impl ShareTab {
         window.focus(&handle, cx);
     }
 
+    pub fn has_active_upload(&self) -> bool {
+        self.active_upload.is_some()
+    }
+
+    pub fn stage_external_input(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let trimmed = raw.trim().to_string();
+        if !trimmed.is_empty() {
+            self.input
+                .update(cx, |state, cx| state.set_value(trimmed.clone(), window, cx));
+            self.stage_from_text(&trimmed, window, cx);
+        }
+    }
+
     pub fn handle_paste_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(item) = cx.read_from_clipboard()
             && let Some(text) = item.text()
         {
-            let trimmed = text.trim().to_string();
-            if !trimmed.is_empty() {
-                self.input
-                    .update(cx, |state, cx| state.set_value(trimmed.clone(), window, cx));
-                self.stage_from_text(&trimmed, window, cx);
-            }
+            self.stage_external_input(&text, window, cx);
         }
     }
 
@@ -456,7 +467,10 @@ impl ShareTab {
     }
 
     fn start_video_upload(&mut self, compress_override: bool, cx: &mut Context<Self>) {
-        let Some(staged) = self.staged_video.clone() else {
+        if self.active_upload.is_some() || self.busy_label.is_some() {
+            return;
+        }
+        let Some(staged_ref) = self.staged_video.as_ref() else {
             return;
         };
         let state_read = self.shared.read(cx);
@@ -474,18 +488,24 @@ impl ShareTab {
         let ttl = self.current_ttl_hours();
 
         let compress = compress_override;
-        if staged.size > max_bytes && !compress {
+        if staged_ref.size > max_bytes && !compress {
             self.stage_error = Some(format!(
                 "File ({}) exceeds limit ({}).",
-                format_bytes(staged.size),
+                format_bytes(staged_ref.size),
                 format_bytes(max_bytes)
             ));
             cx.notify();
             return;
         }
 
+        let Some(staged) = self.staged_video.take() else {
+            return;
+        };
+
         let cancel = Arc::new(AtomicBool::new(false));
-        let (prog_tx, mut prog_rx) = mpsc::unbounded_channel::<UploadProgress>();
+        let (ui_prog_tx, ui_prog_rx) = futures::channel::mpsc::unbounded::<UploadProgress>();
+        let (done_tx, done_rx) = futures::channel::oneshot::channel();
+        let cancel_prep = cancel.clone();
 
         self.stage_error = None;
         self.active_upload = Some(ActiveUpload {
@@ -505,18 +525,7 @@ impl ShareTab {
         });
         cx.notify();
 
-        let (done_tx, done_rx) = futures::channel::oneshot::channel();
-        let (ui_prog_tx, ui_prog_rx) = futures::channel::mpsc::unbounded::<UploadProgress>();
-        let cancel_prep = cancel.clone();
-
         crate::runtime::tokio_handle().spawn(async move {
-            let fwd_tx = ui_prog_tx.clone();
-            let fwd = tokio::spawn(async move {
-                while let Some(p) = prog_rx.recv().await {
-                    let _ = fwd_tx.unbounded_send(p);
-                }
-            });
-
             let result = async {
                 let mut upload_path = staged.path.clone();
                 let mut mime = staged.mime.clone();
@@ -584,7 +593,7 @@ impl ShareTab {
                     parallel_parts,
                     resume: None,
                     cancel,
-                    progress_tx: prog_tx,
+                    progress_tx: ui_prog_tx,
                 })
                 .await?;
                 let qr_png = encode_qr_png(&completed.short_url)?;
@@ -592,14 +601,16 @@ impl ShareTab {
             }
             .await;
 
-            drop(fwd);
             let _ = done_tx.send(result);
         });
 
-        self.attach_upload_listeners(ui_prog_rx, done_rx, true, cx);
+        self.attach_upload_listeners(ui_prog_rx, done_rx, cx);
     }
 
     fn resume_unfinished_upload(&mut self, resume: ResumeState, cx: &mut Context<Self>) {
+        if self.active_upload.is_some() || self.busy_label.is_some() {
+            return;
+        }
         let state_read = self.shared.read(cx);
         let api = match state_read.api_client() {
             Ok(a) => a,
@@ -611,7 +622,6 @@ impl ShareTab {
         };
         let parallel_parts = state_read.config.parallel_parts;
         let cancel = Arc::new(AtomicBool::new(false));
-        let (prog_tx, mut prog_rx) = mpsc::unbounded_channel::<UploadProgress>();
         let (ui_prog_tx, ui_prog_rx) = futures::channel::mpsc::unbounded::<UploadProgress>();
         let (done_tx, done_rx) = futures::channel::oneshot::channel();
 
@@ -629,11 +639,6 @@ impl ShareTab {
         cx.notify();
 
         crate::runtime::tokio_handle().spawn(async move {
-            tokio::spawn(async move {
-                while let Some(p) = prog_rx.recv().await {
-                    let _ = ui_prog_tx.unbounded_send(p);
-                }
-            });
             let res = async {
                 let completed = run_video_upload(UploadParams {
                     api,
@@ -647,7 +652,7 @@ impl ShareTab {
                     parallel_parts,
                     resume: Some(resume),
                     cancel,
-                    progress_tx: prog_tx,
+                    progress_tx: ui_prog_tx,
                 })
                 .await?;
                 let qr_png = encode_qr_png(&completed.short_url)?;
@@ -657,14 +662,13 @@ impl ShareTab {
             let _ = done_tx.send(res);
         });
 
-        self.attach_upload_listeners(ui_prog_rx, done_rx, false, cx);
+        self.attach_upload_listeners(ui_prog_rx, done_rx, cx);
     }
 
     fn attach_upload_listeners(
         &mut self,
         mut ui_prog_rx: futures::channel::mpsc::UnboundedReceiver<UploadProgress>,
         done_rx: futures::channel::oneshot::Receiver<anyhow::Result<(crate::api::CompleteVideoResponse, Vec<u8>)>>,
-        clear_staged_on_success: bool,
         cx: &mut Context<Self>,
     ) {
         use futures::StreamExt as _;
@@ -698,9 +702,6 @@ impl ShareTab {
                                 qr_png,
                                 notice: Some("Video URL copied to clipboard".into()),
                             });
-                            if clear_staged_on_success {
-                                this.staged_video = None;
-                            }
                             cx.emit(AppNotify::ShareSucceeded);
                         }
                         Err(e) => {
@@ -715,6 +716,12 @@ impl ShareTab {
     }
 
     fn discard_resumable(&mut self, id: String, cx: &mut Context<Self>) {
+        if let Some(r) = self.resumable.iter().find(|r| r.id == id) {
+            if r.is_temp {
+                cleanup_temp_file(Some(&r.file_path));
+            }
+            cleanup_temp_file(r.thumb_path.as_ref());
+        }
         if let Ok(api) = self.shared.read(cx).api_client() {
             let id_clone = id.clone();
             drop(spawn_tokio(async move {

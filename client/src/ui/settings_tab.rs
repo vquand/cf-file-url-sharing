@@ -16,7 +16,6 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::PathBuf;
-use tokio::sync::mpsc;
 
 pub struct SettingsTab {
     shared: Entity<SharedState>,
@@ -218,7 +217,7 @@ impl SettingsTab {
         .detach();
     }
 
-    fn save_limits(&mut self, cx: &mut Context<Self>) {
+    fn save_limits(&mut self, cx: &mut Context<Self>) -> bool {
         let mb_raw = self.max_mb_input.read(cx).value().trim().parse::<u64>();
         let parts_raw = self.parallel_parts_input.read(cx).value().trim().parse::<usize>();
 
@@ -227,7 +226,7 @@ impl SettingsTab {
             _ => {
                 self.limits_msg = Some(("Max upload MB must be between 10 and 5000".into(), false));
                 cx.notify();
-                return;
+                return false;
             }
         };
         let parts = match parts_raw {
@@ -235,7 +234,7 @@ impl SettingsTab {
             _ => {
                 self.limits_msg = Some(("Parallel parts must be between 1 and 8".into(), false));
                 cx.notify();
-                return;
+                return false;
             }
         };
 
@@ -247,15 +246,24 @@ impl SettingsTab {
             state.config.save()
         });
 
+        let ok = res.is_ok();
         self.limits_msg = Some(match res {
             Ok(()) => ("Limits saved (redeploy wizard to update Worker limits)".into(), true),
             Err(e) => (format!("Save failed: {e}"), false),
         });
         cx.notify();
+        ok
+    }
+
+    pub fn is_wizard_running(&self) -> bool {
+        self.wizard_running
     }
 
     fn start_wizard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_connection(cx);
+        if !self.save_limits(cx) {
+            return;
+        }
         let state = self.shared.read(cx).clone();
         let existing_api = state.api_token.clone();
         let cf_tok = state.cf_api_token.clone().unwrap_or_default();
@@ -266,16 +274,10 @@ impl SettingsTab {
         self.wizard_msg = None;
         cx.notify();
 
-        let (tx, mut rx) = mpsc::unbounded_channel::<WizardEvent>();
         let (ui_tx, mut ui_rx) = futures::channel::mpsc::unbounded::<WizardEvent>();
 
         crate::runtime::tokio_handle().spawn(async move {
-            tokio::spawn(async move {
-                while let Some(ev) = rx.recv().await {
-                    let _ = ui_tx.unbounded_send(ev);
-                }
-            });
-            run_setup_wizard(state.config, existing_api, cf_tok, tx).await;
+            run_setup_wizard(state.config, existing_api, cf_tok, ui_tx).await;
         });
 
         use futures::StreamExt as _;
@@ -344,17 +346,13 @@ impl SettingsTab {
         self.wizard_msg = None;
         cx.notify();
 
-        let (tx, mut rx) = mpsc::unbounded_channel::<WizardEvent>();
         let (ui_tx, mut ui_rx) = futures::channel::mpsc::unbounded::<WizardEvent>();
         let (done_tx, done_rx) = futures::channel::oneshot::channel();
 
         crate::runtime::tokio_handle().spawn(async move {
-            tokio::spawn(async move {
-                while let Some(ev) = rx.recv().await {
-                    let _ = ui_tx.unbounded_send(ev);
-                }
-            });
-            let res = rotate_api_token(&worker_dir, &tx).await.map_err(|e| e.to_string());
+            let res = rotate_api_token(&worker_dir, &ui_tx)
+                .await
+                .map_err(|e| e.to_string());
             let _ = done_tx.send(res);
         });
 

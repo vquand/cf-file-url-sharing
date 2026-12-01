@@ -209,12 +209,14 @@ export async function submitAndSaveItemScan(env: Env, id: string, url: string): 
   logInfo("scan_submitted", { id, uuid: submitted.uuid });
 }
 
+const MAX_PENDING_SCAN_AGE_MS = 10 * 60 * 1000;
+
 export async function refreshPendingItemScans(env: Env, limit: number): Promise<number> {
   if (!cfScannerConfig(env)) return 0;
 
   const minAgeCutoff = Date.now() - 10_000;
   const { results } = await env.DB.prepare(
-    `SELECT id, scan_uuid
+    `SELECT id, scan_uuid, created_at
      FROM items
      WHERE status = 'active'
        AND kind = 'url'
@@ -225,12 +227,30 @@ export async function refreshPendingItemScans(env: Env, limit: number): Promise<
      LIMIT ?`,
   )
     .bind(minAgeCutoff, limit)
-    .all<{ id: string; scan_uuid: string }>();
+    .all<{ id: string; scan_uuid: string; created_at: number }>();
 
   let updated = 0;
   for (const row of results) {
     const result = await fetchUrlScanResult(env, row.scan_uuid);
-    if (result.state === "pending") continue;
+    if (result.state === "pending") {
+      if (Date.now() - row.created_at > MAX_PENDING_SCAN_AGE_MS) {
+        const timeoutReport: ScanReport = {
+          verdict: "error",
+          malicious: false,
+          source: "error",
+          categories: [],
+          phishing: [],
+          message: "URL scan timed out",
+        };
+        await env.DB.prepare(
+          `UPDATE items SET scan_status = 'error', scan_report = ?, scanned_at = ? WHERE id = ?`,
+        )
+          .bind(JSON.stringify(timeoutReport), Date.now(), row.id)
+          .run();
+        updated++;
+      }
+      continue;
+    }
 
     const now = Date.now();
     if (result.state === "error") {

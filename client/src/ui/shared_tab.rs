@@ -93,6 +93,15 @@ impl SharedTab {
         self.is_active = active;
     }
 
+    pub fn dismiss_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.qr_popover.take().is_some() {
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let api = match self.shared.read(cx).api_client() {
             Ok(a) => a,
@@ -163,6 +172,7 @@ impl SharedTab {
                     .detach();
                 }
             } else if item.kind == ItemKind::Url
+                && item.scan_status == Some(ScanStatus::Clean)
                 && let Some(target) = item.target_url.as_deref()
                 && let Ok(parsed) = url::Url::parse(target)
                 && let Some(host) = parsed.host_str()
@@ -796,16 +806,21 @@ impl Render for SharedTab {
 }
 
 async fn fetch_or_load_favicon(host: &str) -> Option<(String, Vec<u8>)> {
+    static FAVICON_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    const MAX_FAVICON_BYTES: usize = 256 * 1024;
+
     let cache_file = cache_dir().join("favicons").join(format!("{host}.png"));
     if let Ok(bytes) = tokio::fs::read(&cache_file).await {
         return Some((host.to_string(), bytes));
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()
-        .ok()?;
-    let res = client
+    let client = FAVICON_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap_or_default()
+    });
+    let mut res = client
         .get(format!("https://{host}/favicon.ico"))
         .send()
         .await
@@ -813,7 +828,19 @@ async fn fetch_or_load_favicon(host: &str) -> Option<(String, Vec<u8>)> {
     if !res.status().is_success() {
         return None;
     }
-    let raw = res.bytes().await.ok()?;
+    if res
+        .content_length()
+        .is_some_and(|n| n > MAX_FAVICON_BYTES as u64)
+    {
+        return None;
+    }
+    let mut raw = Vec::new();
+    while let Some(chunk) = res.chunk().await.ok()? {
+        if raw.len() + chunk.len() > MAX_FAVICON_BYTES {
+            return None;
+        }
+        raw.extend_from_slice(&chunk);
+    }
     let decoded = image::load_from_memory(&raw).ok()?;
     let mut png_bytes = Vec::new();
     let mut cursor = std::io::Cursor::new(&mut png_bytes);

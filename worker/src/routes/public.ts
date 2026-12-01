@@ -3,7 +3,7 @@ import { checkSecurityDns } from "../lib/dns";
 import { isItemExpired } from "../lib/expire";
 import { htmlResponse, logError } from "../lib/headers";
 import { isValidId } from "../lib/id";
-import { fetchUrlScanScreenshot } from "../lib/scanner";
+import { fetchUrlScanResult, fetchUrlScanScreenshot } from "../lib/scanner";
 import { renderGonePage } from "../pages/gone";
 import { renderLoadingPage } from "../pages/loading";
 import { renderNotFoundPage } from "../pages/notfound";
@@ -79,6 +79,23 @@ publicRoutes.get("/api/resolve/:id", async (c) => {
     });
   }
 
+  if (row.scan_status === "pending" && row.scan_uuid) {
+    const liveScan = await fetchUrlScanResult(c.env, row.scan_uuid);
+    if (liveScan.state === "done") {
+      c.executionCtx.waitUntil(
+        c.env.DB.prepare(
+          `UPDATE items SET scan_status = ?, scan_report = ?, scanned_at = ? WHERE id = ?`,
+        )
+          .bind(liveScan.status, JSON.stringify(liveScan.report), Date.now(), id)
+          .run()
+          .catch((err) => logError("resolve_scan_save_failed", err, { id })),
+      );
+      if (liveScan.status === "malicious" || liveScan.status === "suspicious") {
+        return c.json({ state: "warn", url: row.target_url, report: liveScan.report });
+      }
+    }
+  }
+
   const hostname = new URL(row.target_url).hostname;
   const dns = await checkSecurityDns(hostname);
   if (dns.blocked) {
@@ -124,10 +141,10 @@ publicRoutes.get("/s/:id{[0-9A-Za-z]{8}}/shot", async (c) => {
 publicRoutes.on(["GET", "HEAD"], "/m/:id{[0-9A-Za-z]{8}}", async (c) => {
   const id = c.req.param("id");
   const row = await c.env.DB.prepare(
-    "SELECT id, kind, status, mime, expires_at FROM items WHERE id = ?",
+    "SELECT id, kind, status, mime, size, expires_at FROM items WHERE id = ?",
   )
     .bind(id)
-    .first<Pick<ItemRow, "id" | "kind" | "status" | "mime" | "expires_at">>();
+    .first<Pick<ItemRow, "id" | "kind" | "status" | "mime" | "size" | "expires_at">>();
 
   if (!row || row.status === "uploading" || row.kind !== "video") {
     return c.text("Not found", 404);
@@ -157,16 +174,20 @@ publicRoutes.on(["GET", "HEAD"], "/m/:id{[0-9A-Za-z]{8}}", async (c) => {
     return new Response(null, { status: 200, headers });
   }
 
-  // Validate single byte-range syntax against known size so out-of-bounds returns 416 consistently
+  // Validate single byte-range syntax against stored size (fall back to R2 head if unset)
   if (rangeHeader) {
     const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
     if (m && m[1] !== "") {
       const start = Number(m[1]);
       const endReq = m[2] !== "" ? Number(m[2]) : null;
-      const head = await c.env.VIDEOS.head(`v/${id}`);
-      if (!head) return c.text("Not found", 404);
-      if ((endReq !== null && endReq < start) || start >= head.size) {
-        return rangeNotSatisfiable(head.size);
+      let totalSize = row.size;
+      if (totalSize === null) {
+        const head = await c.env.VIDEOS.head(`v/${id}`);
+        if (!head) return c.text("Not found", 404);
+        totalSize = head.size;
+      }
+      if ((endReq !== null && endReq < start) || start >= totalSize) {
+        return rangeNotSatisfiable(totalSize);
       }
     }
   }

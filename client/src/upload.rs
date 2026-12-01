@@ -9,10 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
-use tokio::sync::{Mutex, Semaphore, mpsc};
-
-#[allow(dead_code)]
-pub const DEFAULT_PART_SIZE: u64 = 52_428_800; // 50 MiB
+use tokio::sync::{Mutex, Semaphore};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartSpec {
@@ -83,7 +80,9 @@ pub fn save_resume_state_at(path: &Path, state: &ResumeState) -> Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(state)?;
-    std::fs::write(path, json)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -139,7 +138,7 @@ pub struct UploadParams {
     pub parallel_parts: usize,
     pub resume: Option<ResumeState>,
     pub cancel: Arc<AtomicBool>,
-    pub progress_tx: mpsc::UnboundedSender<UploadProgress>,
+    pub progress_tx: futures::channel::mpsc::UnboundedSender<UploadProgress>,
 }
 
 pub async fn run_video_upload(params: UploadParams) -> Result<CompleteVideoResponse> {
@@ -148,7 +147,7 @@ pub async fn run_video_upload(params: UploadParams) -> Result<CompleteVideoRespo
     let mut state = match params.resume {
         Some(existing) => existing,
         None => {
-            let _ = params.progress_tx.send(UploadProgress {
+            let _ = params.progress_tx.unbounded_send(UploadProgress {
                 bytes_sent: 0,
                 total_bytes: file_size,
                 speed_bps: 0.0,
@@ -285,7 +284,7 @@ pub async fn run_video_upload(params: UploadParams) -> Result<CompleteVideoRespo
                 0
             };
 
-            let _ = tx.send(UploadProgress {
+            let _ = tx.unbounded_send(UploadProgress {
                 bytes_sent: total_now,
                 total_bytes: file_size,
                 speed_bps,
@@ -329,7 +328,7 @@ pub async fn run_video_upload(params: UploadParams) -> Result<CompleteVideoRespo
     }
 
     state = state_arc.lock().await.clone();
-    let _ = params.progress_tx.send(UploadProgress {
+    let _ = params.progress_tx.unbounded_send(UploadProgress {
         bytes_sent: file_size,
         total_bytes: file_size,
         speed_bps: 0.0,
@@ -356,6 +355,8 @@ pub async fn run_video_upload(params: UploadParams) -> Result<CompleteVideoRespo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DEFAULT_PART_SIZE: u64 = 52_428_800; // 50 MiB
 
     #[test]
     fn part_split_math_handles_exact_and_remainder() {
@@ -426,9 +427,10 @@ mod tests {
             .unwrap();
 
         let api = ApiClient::new(&base_url, &token).unwrap();
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        use futures::StreamExt as _;
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
         tokio::spawn(async move {
-            while rx.recv().await.is_some() {}
+            while rx.next().await.is_some() {}
         });
 
         let completed = run_video_upload(UploadParams {
