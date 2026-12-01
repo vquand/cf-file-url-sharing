@@ -1,0 +1,47 @@
+import { Hono } from "hono";
+import { requireOwnerAuth } from "./lib/auth";
+import { runExpiryCron } from "./lib/expire";
+import { htmlResponse, logError } from "./lib/headers";
+import { renderNotFoundPage } from "./pages/notfound";
+import { linksRoutes } from "./routes/links";
+import { publicRoutes } from "./routes/public";
+
+const app = new Hono<{ Bindings: Env }>();
+
+app.onError((err, c) => {
+  logError("unhandled_worker_error", err, { path: c.req.path, method: c.req.method });
+  if (c.req.path.startsWith("/api/")) {
+    return c.json({ error: "Internal server error" }, 500);
+  }
+  return new Response("Internal server error", { status: 500 });
+});
+
+// Auth middleware for all /api/* except /api/resolve/*
+app.use("/api/*", async (c, next) => {
+  if (c.req.path.startsWith("/api/resolve/")) {
+    await next();
+    return;
+  }
+  return requireOwnerAuth(c, next);
+});
+
+app.route("/api", linksRoutes);
+app.route("/", publicRoutes);
+
+app.notFound((c) => {
+  if (c.req.path.startsWith("/api/")) {
+    return c.json({ error: "Not found" }, 404);
+  }
+  return htmlResponse(renderNotFoundPage(), 404);
+});
+
+export default {
+  fetch: app.fetch,
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(
+      runExpiryCron(env).catch((err) => {
+        logError("cron_failed", err);
+      }),
+    );
+  },
+} satisfies ExportedHandler<Env>;

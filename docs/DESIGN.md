@@ -1,0 +1,35 @@
+# cf-file-url-sharing Design
+
+## Overview
+Personal temporary URL shortener and video sharing service backed by Cloudflare Workers, D1, and R2, paired with a native Rust desktop client (`gpui` + `gpui-component`) on Arch Linux (GNOME Wayland).
+
+## Key Decisions
+- **Backend**: TypeScript + Hono on Cloudflare Workers (`workers.dev`, Worker name `s`).
+- **Client**: Rust desktop app (`gpui` + `gpui-component`), single-instance via `$XDG_RUNTIME_DIR/cfshare.sock`.
+- **URL format**: Single namespace `https://s.<subdomain>.workers.dev/<id>`, 8-character base62 random ID (`[0-9A-Za-z]`) using `crypto.getRandomValues` + rejection sampling. Filenames never appear in URLs or R2 object keys (`v/<id>`, `t/<id>`).
+- **TTLs**: Dropdown options `2h`, `12h`, `24h` (default), `48h`. Enforced immediately on every request (`expires_at <= now`); cron every 15 min purges R2 objects, aborts stale uploads, tombstones expired rows (clearing `target_url`, `filename`, `scan_report`, `scan_uuid`, `upload_id`), and deletes tombstones after 30 days.
+- **Upload limit**: Dynamic per plan (`500 MB` default on Workers Paid, `100 MB` default on Free, editable in Settings). Videos are split into `50 MiB` parts on the client and uploaded in parallel through Worker-proxied R2 multipart endpoints (`PUT /api/videos/:id/parts/:n`), respecting Workers' 100 MB per-request body limit.
+- **Malicious URL scanning**:
+  - Instant link creation; Cloudflare URL Scanner v2 runs asynchronously (`ctx.waitUntil`) and updates `scan_status` / `scan_report`.
+  - On every click (`/api/resolve/:id`), if stored scan is `malicious`/`suspicious` OR `1.1.1.1` Security DoH (`security.cloudflare-dns.com`) returns `0.0.0.0`, the loading page displays a red warning report card (verdict, source, categories, screenshot, Radar link, plain-text URL) and a red **Proceed anyway** button instead of redirecting.
+  - Standalone **Scan only** tool in the client queries `/api/scan` without creating a shortlink.
+- **Public pages**: Self-contained HTML/CSS/SVG with the "Nimbus" cloud mascot (`loading`, `sleepy-chain`, `melted-reel`, `magnifier`, `shield`), supporting `prefers-color-scheme` and `prefers-reduced-motion`, plus a dark viewport-filling HTML5 `<video>` player with HTTP `Range` (206) streaming and generic download filename (`video-<id>.<ext>`). No `og:` chat preview tags.
+- **Auth & Secrets**: Owner API routes require `Authorization: Bearer <API_TOKEN>` checked in constant time. Client stores `API_TOKEN` and `CF_API_TOKEN` in the OS keyring (`cfshare` service). Setup/Redeploy wizard in Settings drives `npx wrangler` directly.
+- **Client Tabs**:
+  1. **Share** (default): Drop zone (`ExternalPaths`) + text input + `Ctrl+V`, auto-classification, staging card with TTL select, QR code (copy/save PNG), optional `ffmpeg`/`ffprobe` faststart remux/transcode & thumbnailing, parallel resumable multipart upload.
+  2. **Shared**: Live active list from `/api/items` with thumbnails/favicons, 1s live countdowns, scan badges, view counts, copy/QR/open/delete actions.
+  3. **Settings**: Connection settings, Wrangler setup/redeploy wizard with live log panel, plan-aware limits, and sophisticated usage dashboard (ring gauges, projections, overage estimate, live storage strip).
+
+## Data Model (`items` table in D1)
+- `id TEXT PRIMARY KEY` (8-char base62)
+- `kind TEXT CHECK (kind IN ('url','video'))`
+- `status TEXT CHECK (status IN ('uploading','active','expired'))`
+- `ttl_hours INTEGER NOT NULL DEFAULT 24`
+- `target_url`, `filename`, `mime`, `size`, `duration_s`, `has_thumb`, `upload_id`
+- `created_at`, `expires_at`, `expired_at` (epoch ms)
+- `views INTEGER NOT NULL DEFAULT 0`
+- `scan_uuid`, `scan_status`, `scan_report`, `scanned_at`
+
+## Routes Summary
+- Public: `GET /`, `GET /:id`, `GET /api/resolve/:id`, `GET /m/:id`, `GET /t/:id`, `GET /s/:id/shot`
+- Owner (Bearer): `GET /api/health`, `POST /api/links`, `POST /api/scan`, `GET /api/scan/:uuid`, `GET /api/scan/:uuid/shot`, `POST /api/videos`, `PUT /api/videos/:id/parts/:n`, `POST /api/videos/:id/complete`, `DELETE /api/videos/:id/upload`, `PUT /api/videos/:id/thumb`, `GET /api/items`, `DELETE /api/items/:id`, `GET /api/usage`
