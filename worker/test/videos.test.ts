@@ -1,0 +1,178 @@
+import { SELF } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeEach, describe, expect, it } from "vitest";
+
+const AUTH = { Authorization: "Bearer test-owner-token-1234567890" };
+
+describe("M2 Video multipart & streaming", () => {
+  beforeEach(async () => {
+    await env.DB.exec("DELETE FROM items;");
+  });
+
+  it("rejects video larger than MAX_UPLOAD_BYTES with 413 and unsupported formats with 400", async () => {
+    const big = await SELF.fetch("http://example.com/api/videos", {
+      method: "POST",
+      headers: { ...AUTH, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: "huge.mp4",
+        size: 600_000_000,
+        mime: "video/mp4",
+        ttl_hours: 24,
+      }),
+    });
+    expect(big.status).toBe(413);
+
+    const badFmt = await SELF.fetch("http://example.com/api/videos", {
+      method: "POST",
+      headers: { ...AUTH, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: "malware.html",
+        size: 1024,
+        mime: "text/html",
+        ttl_hours: 24,
+      }),
+    });
+    expect(badFmt.status).toBe(400);
+  });
+
+  it("runs multipart upload (5 MiB + small part), serves player, 200/206 Range, generic download, and thumb", async () => {
+    const part1Size = 5 * 1024 * 1024;
+    const part2Size = 1024;
+    const totalSize = part1Size + part2Size;
+
+    const p1 = new Uint8Array(part1Size);
+    for (let i = 0; i < 256; i++) p1[i] = i;
+    const p2 = new Uint8Array(part2Size).fill(0xab);
+
+    const initRes = await SELF.fetch("http://example.com/api/videos", {
+      method: "POST",
+      headers: { ...AUTH, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: "private-family-holiday.mkv",
+        size: totalSize,
+        mime: "video/x-matroska",
+        ttl_hours: 48,
+        duration_s: 12.5,
+      }),
+    });
+    expect(initRes.status).toBe(201);
+    const { id, part_size } = (await initRes.json()) as { id: string; part_size: number };
+    expect(part_size).toBe(52_428_800);
+
+    // While uploading, public GET /:id and /m/:id return 404
+    expect((await SELF.fetch(`http://example.com/${id}`)).status).toBe(404);
+    expect((await SELF.fetch(`http://example.com/m/${id}`)).status).toBe(404);
+
+    const up1 = await SELF.fetch(`http://example.com/api/videos/${id}/parts/1`, {
+      method: "PUT",
+      headers: AUTH,
+      body: p1,
+    });
+    expect(up1.status).toBe(200);
+    const r1 = (await up1.json()) as { part_number: number; etag: string };
+
+    const up2 = await SELF.fetch(`http://example.com/api/videos/${id}/parts/2`, {
+      method: "PUT",
+      headers: AUTH,
+      body: p2,
+    });
+    expect(up2.status).toBe(200);
+    const r2 = (await up2.json()) as { part_number: number; etag: string };
+
+    const comp = await SELF.fetch(`http://example.com/api/videos/${id}/complete`, {
+      method: "POST",
+      headers: { ...AUTH, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        parts: [
+          { partNumber: r1.part_number, etag: r1.etag },
+          { partNumber: r2.part_number, etag: r2.etag },
+        ],
+      }),
+    });
+    expect(comp.status).toBe(200);
+
+    // Upload thumbnail
+    const thumbBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+    const thumbPut = await SELF.fetch(`http://example.com/api/videos/${id}/thumb`, {
+      method: "PUT",
+      headers: { ...AUTH, "Content-Type": "image/jpeg" },
+      body: thumbBytes,
+    });
+    expect(thumbPut.status).toBe(200);
+
+    const thumbGet = await SELF.fetch(`http://example.com/t/${id}`);
+    expect(thumbGet.status).toBe(200);
+    expect(thumbGet.headers.get("Content-Type")).toBe("image/jpeg");
+    expect(new Uint8Array(await thumbGet.arrayBuffer())).toEqual(thumbBytes);
+
+    // Player page hides original filename
+    const page = await SELF.fetch(`http://example.com/${id}`);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain("Shared video");
+    expect(html).toContain(`/m/${id}`);
+    expect(html).toContain(`/t/${id}`);
+    expect(html).not.toContain("private-family-holiday");
+    expect(html).not.toContain("og:video");
+
+    // Full stream 200
+    const full = await SELF.fetch(`http://example.com/m/${id}`);
+    expect(full.status).toBe(200);
+    expect(full.headers.get("Content-Type")).toBe("video/x-matroska");
+    expect(full.headers.get("Accept-Ranges")).toBe("bytes");
+    expect(full.headers.get("Content-Length")).toBe(String(totalSize));
+    const fullBytes = new Uint8Array(await full.arrayBuffer());
+    expect(fullBytes.byteLength).toBe(totalSize);
+
+    // Range 206
+    const ranged = await SELF.fetch(`http://example.com/m/${id}`, {
+      headers: { Range: "bytes=0-99" },
+    });
+    expect(ranged.status).toBe(206);
+    expect(ranged.headers.get("Content-Range")).toBe(`bytes 0-99/${totalSize}`);
+    expect(ranged.headers.get("Content-Length")).toBe("100");
+    const slice = new Uint8Array(await ranged.arrayBuffer());
+    expect(slice.byteLength).toBe(100);
+    expect(slice[0]).toBe(0);
+    expect(slice[99]).toBe(99);
+
+    // Generic download filename
+    const dl = await SELF.fetch(`http://example.com/m/${id}?dl=1`);
+    expect(dl.status).toBe(200);
+    expect(dl.headers.get("Content-Disposition")).toBe(`attachment; filename="video-${id}.mkv"`);
+    await dl.arrayBuffer();
+
+    // Delete now -> 410 on player & /m
+    const del = await SELF.fetch(`http://example.com/api/items/${id}`, {
+      method: "DELETE",
+      headers: AUTH,
+    });
+    expect(del.status).toBe(200);
+
+    const gonePage = await SELF.fetch(`http://example.com/${id}`);
+    expect(gonePage.status).toBe(410);
+    expect(await gonePage.text()).toContain("This video expired");
+    expect((await SELF.fetch(`http://example.com/m/${id}`)).status).toBe(410);
+  });
+
+  it("aborts in-progress upload cleanly", async () => {
+    const initRes = await SELF.fetch("http://example.com/api/videos", {
+      method: "POST",
+      headers: { ...AUTH, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: "abort-me.mp4",
+        size: 1024,
+        mime: "video/mp4",
+        ttl_hours: 2,
+      }),
+    });
+    const { id } = (await initRes.json()) as { id: string };
+
+    const abortRes = await SELF.fetch(`http://example.com/api/videos/${id}/upload`, {
+      method: "DELETE",
+      headers: AUTH,
+    });
+    expect(abortRes.status).toBe(200);
+    expect((await SELF.fetch(`http://example.com/${id}`)).status).toBe(404);
+  });
+});
