@@ -155,7 +155,7 @@ pub async fn run_video_upload(params: UploadParams) -> Result<CompleteVideoRespo
                 eta_secs: 0,
                 status_label: "Initializing multipart upload…".into(),
             });
-            let init = params
+            let init = match params
                 .api
                 .init_video(
                     &params.original_filename,
@@ -164,7 +164,17 @@ pub async fn run_video_upload(params: UploadParams) -> Result<CompleteVideoRespo
                     params.ttl_hours,
                     params.duration_s,
                 )
-                .await?;
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    if params.is_temp {
+                        cleanup_temp_file(Some(&params.file_path));
+                    }
+                    cleanup_temp_file(params.thumb_path.as_ref());
+                    return Err(e);
+                }
+            };
             let st = ResumeState {
                 id: init.id,
                 file_path: params.file_path.clone(),
@@ -224,12 +234,13 @@ pub async fn run_video_upload(params: UploadParams) -> Result<CompleteVideoRespo
                 return Err(anyhow!("Upload cancelled"));
             }
 
-            let mut buf = vec![0u8; part.len];
-            {
+            let buf = {
+                let mut raw = vec![0u8; part.len];
                 let mut f = tokio::fs::File::open(&file_path).await?;
                 f.seek(std::io::SeekFrom::Start(part.offset)).await?;
-                f.read_exact(&mut buf).await?;
-            }
+                f.read_exact(&mut raw).await?;
+                bytes::Bytes::from(raw)
+            };
 
             let mut last_err = None;
             let mut uploaded = None;
@@ -410,7 +421,7 @@ mod tests {
         let thumb = crate::media::extract_thumbnail(&video_path, probe.duration_s)
             .await
             .unwrap();
-        let prep = crate::media::prepare_video_for_upload(&video_path, &probe, true, None, None)
+        let prep = crate::media::prepare_video_for_upload(&video_path, &probe, true, None, None, None)
             .await
             .unwrap();
 

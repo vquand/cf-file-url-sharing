@@ -40,9 +40,9 @@ pub const WIZARD_STEPS: &[&str] = &[
     "4. Provision R2 bucket & D1 database",
     "5. Configure R2 3-day safety lifecycle rule",
     "6. Apply remote D1 migrations",
-    "7. Set Worker API_TOKEN secret",
-    "8. Set Worker CF_API_TOKEN secret",
-    "9. Deploy Worker to workers.dev",
+    "7. Deploy Worker to workers.dev",
+    "8. Set Worker API_TOKEN secret",
+    "9. Set Worker CF_API_TOKEN secret",
     "10. Save config/keyring & verify /api/health",
 ];
 
@@ -129,6 +129,92 @@ pub fn parse_workers_dev_url(output: &str) -> Option<String> {
     None
 }
 
+/// Strip JSONC `//` / `/* */` comments and trailing commas while preserving strings.
+fn strip_jsonc_comments(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut no_comments = String::with_capacity(raw.len());
+    let mut i = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_string {
+            no_comments.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if ch == '"' {
+            in_string = true;
+            no_comments.push(ch);
+            i += 1;
+        } else if ch == '/' && chars.get(i + 1) == Some(&'/') {
+            i += 2;
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if ch == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i = (i + 2).min(chars.len());
+        } else {
+            no_comments.push(ch);
+            i += 1;
+        }
+    }
+
+    // Strip trailing commas outside strings (e.g., `[1, 2,]` or `{"a": 1,}`).
+    let clean_chars: Vec<char> = no_comments.chars().collect();
+    let mut out = String::with_capacity(no_comments.len());
+    let mut j = 0;
+    in_string = false;
+    escaped = false;
+
+    while j < clean_chars.len() {
+        let ch = clean_chars[j];
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            j += 1;
+            continue;
+        }
+
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+        } else if ch == ',' {
+            let mut k = j + 1;
+            while k < clean_chars.len() && clean_chars[k].is_whitespace() {
+                k += 1;
+            }
+            if !matches!(clean_chars.get(k), Some('}' | ']')) {
+                out.push(ch);
+            }
+        } else {
+            out.push(ch);
+        }
+        j += 1;
+    }
+
+    out
+}
+
 pub fn patch_wrangler_jsonc(
     raw: &str,
     database_id: Option<&str>,
@@ -136,7 +222,8 @@ pub fn patch_wrangler_jsonc(
     max_upload_bytes: Option<u64>,
     plan_override: Option<&str>,
 ) -> Result<String> {
-    let mut root: Value = serde_json::from_str(raw).context("parsing wrangler.jsonc")?;
+    let stripped = strip_jsonc_comments(raw);
+    let mut root: Value = serde_json::from_str(&stripped).context("parsing wrangler.jsonc")?;
 
     if let Some(db_id) = database_id
         && let Some(dbs) = root.get_mut("d1_databases").and_then(|v| v.as_array_mut())
@@ -480,9 +567,37 @@ async fn run_setup_wizard_inner(
         status: StepStatus::Done,
     });
 
-    // Step 7: API_TOKEN secret
+    // Step 7: Deploy Worker first so initial secret put targets an existing script
     let _ = tx.send(WizardEvent::StepState {
         idx: 6,
+        status: StepStatus::Running,
+    });
+    let (dep_ok, dep_out) = run_cmd_stream(
+        "npx",
+        &["--yes", "wrangler", "deploy"],
+        &worker_dir,
+        None,
+        tx,
+    )
+    .await?;
+    if !dep_ok {
+        let _ = tx.send(WizardEvent::StepState {
+            idx: 6,
+            status: StepStatus::Failed,
+        });
+        return Err(anyhow!("wrangler deploy failed"));
+    }
+    let worker_url = parse_workers_dev_url(&dep_out)
+        .or_else(|| (!cfg.worker_url.trim().is_empty()).then(|| cfg.worker_url.clone()))
+        .ok_or_else(|| anyhow!("Deploy succeeded but workers.dev URL could not be parsed"))?;
+    let _ = tx.send(WizardEvent::StepState {
+        idx: 6,
+        status: StepStatus::Done,
+    });
+
+    // Step 8: API_TOKEN secret
+    let _ = tx.send(WizardEvent::StepState {
+        idx: 7,
         status: StepStatus::Running,
     });
     let api_token = existing_api_token
@@ -498,19 +613,19 @@ async fn run_setup_wizard_inner(
     .await?;
     if !sec1_ok {
         let _ = tx.send(WizardEvent::StepState {
-            idx: 6,
+            idx: 7,
             status: StepStatus::Failed,
         });
         return Err(anyhow!("Failed to set API_TOKEN secret"));
     }
     let _ = tx.send(WizardEvent::StepState {
-        idx: 6,
+        idx: 7,
         status: StepStatus::Done,
     });
 
-    // Step 8: CF_API_TOKEN secret (if supplied)
+    // Step 9: CF_API_TOKEN secret (if supplied)
     let _ = tx.send(WizardEvent::StepState {
-        idx: 7,
+        idx: 8,
         status: StepStatus::Running,
     });
     if cf_api_token.trim().is_empty() {
@@ -518,7 +633,7 @@ async fn run_setup_wizard_inner(
             "CF_API_TOKEN is empty — skipping (paste it in Connection settings for URL Scanner & Usage analytics)".into(),
         ));
         let _ = tx.send(WizardEvent::StepState {
-            idx: 7,
+            idx: 8,
             status: StepStatus::Skipped,
         });
     } else {
@@ -532,44 +647,16 @@ async fn run_setup_wizard_inner(
         .await?;
         if !sec2_ok {
             let _ = tx.send(WizardEvent::StepState {
-                idx: 7,
+                idx: 8,
                 status: StepStatus::Failed,
             });
             return Err(anyhow!("Failed to set CF_API_TOKEN secret"));
         }
         let _ = tx.send(WizardEvent::StepState {
-            idx: 7,
+            idx: 8,
             status: StepStatus::Done,
         });
     }
-
-    // Step 9: Deploy Worker
-    let _ = tx.send(WizardEvent::StepState {
-        idx: 8,
-        status: StepStatus::Running,
-    });
-    let (dep_ok, dep_out) = run_cmd_stream(
-        "npx",
-        &["--yes", "wrangler", "deploy"],
-        &worker_dir,
-        None,
-        tx,
-    )
-    .await?;
-    if !dep_ok {
-        let _ = tx.send(WizardEvent::StepState {
-            idx: 8,
-            status: StepStatus::Failed,
-        });
-        return Err(anyhow!("wrangler deploy failed"));
-    }
-    let worker_url = parse_workers_dev_url(&dep_out)
-        .or_else(|| (!cfg.worker_url.trim().is_empty()).then(|| cfg.worker_url.clone()))
-        .ok_or_else(|| anyhow!("Deploy succeeded but workers.dev URL could not be parsed"))?;
-    let _ = tx.send(WizardEvent::StepState {
-        idx: 8,
-        status: StepStatus::Done,
-    });
 
     // Step 10: Verify /api/health
     let _ = tx.send(WizardEvent::StepState {
@@ -670,5 +757,55 @@ mod tests {
         assert_eq!(v["vars"]["CF_ACCOUNT_ID"].as_str(), Some("acct-999"));
         assert_eq!(v["vars"]["MAX_UPLOAD_BYTES"].as_str(), Some("104857600"));
         assert_eq!(v["vars"]["PLAN_OVERRIDE"].as_str(), Some("free"));
+    }
+
+    #[test]
+    fn patches_jsonc_with_comments_and_trailing_commas() {
+        let raw = r#"{
+  // top-level comment with "quotes" and https://example.com
+  "name": "s",
+  /* multi-line
+     comment */
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "cfshare",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+    },
+  ],
+  "vars": {
+    "MAX_UPLOAD_BYTES": "524288000", // inline comment
+    "CF_ACCOUNT_ID": "",
+    "PLAN_OVERRIDE": "",
+  },
+}"#;
+        let patched = patch_wrangler_jsonc(
+            raw,
+            Some("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            Some("acct-123"),
+            None,
+            Some("paid"),
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&patched).unwrap();
+        assert_eq!(
+            v["d1_databases"][0]["database_id"].as_str(),
+            Some("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+        );
+        assert_eq!(v["vars"]["CF_ACCOUNT_ID"].as_str(), Some("acct-123"));
+        assert_eq!(v["vars"]["PLAN_OVERRIDE"].as_str(), Some("paid"));
+    }
+
+    #[test]
+    fn wizard_deploys_before_secrets() {
+        let deploy_idx = WIZARD_STEPS
+            .iter()
+            .position(|s| s.contains("Deploy Worker"))
+            .unwrap();
+        let secret_idx = WIZARD_STEPS
+            .iter()
+            .position(|s| s.contains("API_TOKEN"))
+            .unwrap();
+        assert!(deploy_idx < secret_idx);
     }
 }

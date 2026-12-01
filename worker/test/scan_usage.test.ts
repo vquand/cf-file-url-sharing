@@ -174,7 +174,7 @@ describe("M3 Scanning & Usage", () => {
                 accounts: [
                   {
                     r2StorageAdaptiveGroups: [
-                      { dimensions: { datetime: "2026-12-01T00:00:00Z" }, max: { payloadSize: 500_000_000, metadataSize: 10_000 } },
+                      { dimensions: { date: "2026-12-01", bucketName: "cfshare-videos" }, max: { payloadSize: 500_000_000, metadataSize: 10_000 } },
                     ],
                     r2OperationsAdaptiveGroups: [
                       { dimensions: { actionType: "PutObject" }, sum: { requests: 200 } },
@@ -222,5 +222,31 @@ describe("M3 Scanning & Usage", () => {
     expect(u.meters.workers_requests.included).toBe(10_000_000);
     expect(u.meters.workers_cpu_ms.used).toBe(18000);
     expect(u.total_estimated_overage_usd).toBe(0);
+  });
+
+  it("handles unknown plan and GraphQL failures without downgrading 500 MB default", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/subscriptions")) {
+        return new Response("forbidden", { status: 403 });
+      }
+      if (url.endsWith("/graphql")) {
+        return new Response("upstream error", { status: 502 });
+      }
+      return new Response("not mocked", { status: 404 });
+    });
+
+    const res = await SELF.fetch("http://example.com/api/usage?refresh=1", { headers: AUTH });
+    expect(res.status).toBe(200);
+    const u = (await res.json()) as {
+      plan: string;
+      recommended_max_upload_bytes: number;
+      analytics_available: boolean;
+      analytics_error?: string;
+    };
+    expect(u.plan).toBe("unknown");
+    expect(u.recommended_max_upload_bytes).toBe(524_288_000);
+    expect(u.analytics_available).toBe(false);
+    expect(u.analytics_error).toContain("502");
   });
 });

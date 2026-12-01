@@ -4,7 +4,9 @@ use crate::media::{
     PrepStrategy, VideoProbe, cleanup_temp_file, extract_thumbnail, prepare_video_for_upload,
     probe_video,
 };
-use crate::qr::{copy_qr_image_to_clipboard, encode_qr_png, jpeg_to_gpui_image, png_to_gpui_image};
+use crate::qr::{
+    copy_qr_with_notice, encode_qr_png, jpeg_to_gpui_image, png_to_gpui_image, save_qr_png_dialog,
+};
 use crate::runtime::{format_bytes, format_duration, open_external_url, spawn_tokio};
 use crate::state::{SharedState, ttl_hours_for_index};
 use crate::ui::theme::{Palette, card_box, pill_badge};
@@ -55,7 +57,6 @@ pub struct StagedVideoInfo {
     pub thumb_path: Option<PathBuf>,
     pub thumb_img: Option<Arc<Image>>,
     pub convert_for_browsers: bool,
-    pub compress_to_fit: bool,
 }
 
 #[derive(Clone)]
@@ -93,7 +94,6 @@ pub struct ShareTab {
     result_card: Option<ShareResultCard>,
     scan_card: Option<ScanCard>,
     resumable: Vec<ResumeState>,
-    is_dragging: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -169,17 +169,16 @@ impl ShareTab {
             result_card: None,
             scan_card: None,
             resumable,
-            is_dragging: false,
             _subs: vec![sub_in, sub_sel],
         }
     }
 
+    pub fn focus_input(&self, window: &mut Window, cx: &mut App) {
+        let handle = self.input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
     pub fn handle_paste_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(focused) = window.focused(cx)
-            && focused != self.input.read(cx).focus_handle(cx)
-        {
-            return;
-        }
         if let Some(item) = cx.read_from_clipboard()
             && let Some(text) = item.text()
         {
@@ -227,7 +226,6 @@ impl ShareTab {
     }
 
     fn stage_dropped_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        self.is_dragging = false;
         self.stage_error = None;
         self.scan_card = None;
         match classify_paths(paths) {
@@ -272,7 +270,6 @@ impl ShareTab {
             thumb_path: None,
             thumb_img: None,
             convert_for_browsers: true,
-            compress_to_fit: false,
         });
         cx.notify();
 
@@ -476,7 +473,7 @@ impl ShareTab {
         let has_ffmpeg = state_read.ffmpeg.available();
         let ttl = self.current_ttl_hours();
 
-        let compress = compress_override || staged.compress_to_fit;
+        let compress = compress_override;
         if staged.size > max_bytes && !compress {
             self.stage_error = Some(format!(
                 "File ({}) exceeds limit ({}).",
@@ -510,6 +507,7 @@ impl ShareTab {
 
         let (done_tx, done_rx) = futures::channel::oneshot::channel();
         let (ui_prog_tx, ui_prog_rx) = futures::channel::mpsc::unbounded::<UploadProgress>();
+        let cancel_prep = cancel.clone();
 
         crate::runtime::tokio_handle().spawn(async move {
             let fwd_tx = ui_prog_tx.clone();
@@ -553,6 +551,7 @@ impl ShareTab {
                             staged.convert_for_browsers,
                             compress.then_some(max_bytes),
                             Some(ff_tx),
+                            Some(cancel_prep.as_ref()),
                         )
                         .await?;
                         let _ = ff_fwd.await;
@@ -1228,13 +1227,9 @@ impl ShareTab {
                                         .outline()
                                         .label("Copy QR")
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            let sys = copy_qr_image_to_clipboard(&qr_copy, cx);
+                                            let notice = copy_qr_with_notice(&qr_copy, cx);
                                             if let Some(rc) = this.result_card.as_mut() {
-                                                rc.notice = Some(if sys {
-                                                    "QR image copied to clipboard".into()
-                                                } else {
-                                                    "Copied in-app (install wl-clipboard for system image paste)".into()
-                                                });
+                                                rc.notice = Some(notice.into());
                                             }
                                             cx.notify();
                                         })),
@@ -1244,15 +1239,7 @@ impl ShareTab {
                                         .outline()
                                         .label("Save PNG")
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            let png = qr_save.clone();
-                                            let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-                                            let rx = cx.prompt_for_new_path(&home, Some("cfshare-qr.png"));
-                                            cx.spawn(async move |_, _| {
-                                                if let Ok(Ok(Some(path))) = rx.await {
-                                                    let _ = std::fs::write(path, png);
-                                                }
-                                            })
-                                            .detach();
+                                            save_qr_png_dialog(qr_save.clone(), "cfshare-qr.png", cx);
                                             if let Some(rc) = this.result_card.as_mut() {
                                                 rc.notice = Some("Choose destination to save PNG…".into());
                                             }
@@ -1275,16 +1262,6 @@ impl ShareTab {
 impl Render for ShareTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::from_cx(cx);
-        let drop_border = if self.is_dragging {
-            p.accent
-        } else {
-            p.border
-        };
-        let drop_bg = if self.is_dragging {
-            p.accent.opacity(0.08)
-        } else {
-            p.card
-        };
 
         div()
             .id("share-tab-scroll")
@@ -1310,10 +1287,10 @@ impl Render for ShareTab {
                             .gap_3()
                             .p_5()
                             .rounded_xl()
-                            .bg(drop_bg)
+                            .bg(p.card)
                             .border_2()
                             .border_dashed()
-                            .border_color(drop_border)
+                            .border_color(p.border)
                             .drag_over::<ExternalPaths>(move |style, _, _, _| {
                                 style.border_color(p.accent).bg(p.accent.opacity(0.08))
                             })

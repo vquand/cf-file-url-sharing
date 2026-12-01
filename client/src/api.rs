@@ -355,14 +355,19 @@ impl ApiClient {
         Self::check_json(res).await
     }
 
-    pub async fn upload_part(&self, id: &str, part_number: u32, bytes: Vec<u8>) -> Result<PartResponse> {
+    pub async fn upload_part(
+        &self,
+        id: &str,
+        part_number: u32,
+        bytes: bytes::Bytes,
+    ) -> Result<PartResponse> {
         let len = bytes.len();
         let res = self
             .http
             .put(format!("{}/api/videos/{id}/parts/{part_number}", self.base_url))
             .bearer_auth(&self.token)
             .header(reqwest::header::CONTENT_LENGTH, len)
-            .body(bytes)
+            .body(reqwest::Body::from(bytes))
             .timeout(Duration::from_secs(300))
             .send()
             .await?;

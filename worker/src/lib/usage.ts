@@ -174,7 +174,7 @@ interface GraphqlData {
     viewer?: {
       accounts?: Array<{
         r2StorageAdaptiveGroups?: Array<{
-          dimensions?: { datetime?: string };
+          dimensions?: { date?: string; datetime?: string; bucketName?: string };
           max?: { payloadSize?: number; metadataSize?: number };
         }>;
         r2OperationsAdaptiveGroups?: Array<{
@@ -239,11 +239,11 @@ export async function getUsageReport(
   let analyticsError: string | undefined;
 
   if (accountId && cfToken) {
-    const query = `query Usage($accountTag: String!, $start: Time!, $end: Time!) {
+    const query = `query Usage($accountTag: String!, $start: Time!, $end: Time!, $startDate: Date!, $endDate: Date!) {
       viewer {
         accounts(filter: { accountTag: $accountTag }) {
-          r2StorageAdaptiveGroups(limit: 500, filter: { datetime_geq: $start, datetime_leq: $end }) {
-            dimensions { datetime }
+          r2StorageAdaptiveGroups(limit: 500, filter: { date_geq: $startDate, date_leq: $endDate }) {
+            dimensions { date bucketName }
             max { payloadSize metadataSize }
           }
           r2OperationsAdaptiveGroups(limit: 500, filter: { datetime_geq: $start, datetime_leq: $end }) {
@@ -259,6 +259,8 @@ export async function getUsageReport(
     }`;
 
     try {
+      const startDate = monthStart.toISOString().slice(0, 10);
+      const endDate = nowDate.toISOString().slice(0, 10);
       const res = await fetch("https://api.cloudflare.com/client/v4/graphql", {
         method: "POST",
         headers: {
@@ -271,6 +273,8 @@ export async function getUsageReport(
             accountTag: accountId,
             start: monthStart.toISOString(),
             end: nowDate.toISOString(),
+            startDate,
+            endDate,
           },
         }),
       });
@@ -287,11 +291,14 @@ export async function getUsageReport(
             analyticsAvailable = true;
             const storageRows = acct.r2StorageAdaptiveGroups ?? [];
             if (storageRows.length > 0) {
-              const totalBytes = storageRows.reduce(
-                (acc, g) => acc + Number(g.max?.payloadSize ?? 0) + Number(g.max?.metadataSize ?? 0),
-                0,
-              );
-              const avgBytes = totalBytes / storageRows.length;
+              const byDate = new Map<string, number>();
+              for (const g of storageRows) {
+                const day = g.dimensions?.date ?? g.dimensions?.datetime?.slice(0, 10) ?? "day";
+                const bytes = Number(g.max?.payloadSize ?? 0) + Number(g.max?.metadataSize ?? 0);
+                byDate.set(day, (byDate.get(day) ?? 0) + bytes);
+              }
+              const totalDailyBytes = Array.from(byDate.values()).reduce((a, b) => a + b, 0);
+              const avgBytes = totalDailyBytes / Math.max(1, byDate.size);
               r2AvgGb = avgBytes / 1_000_000_000;
               r2GbMonth = r2AvgGb * (daysElapsed / daysInMonth);
             } else {
@@ -358,7 +365,7 @@ export async function getUsageReport(
 
   const report: UsageReport = {
     plan,
-    recommended_max_upload_bytes: isPaid ? 524_288_000 : 104_857_600,
+    recommended_max_upload_bytes: plan === "free" ? 104_857_600 : 524_288_000,
     billing_period: {
       start_iso: monthStart.toISOString(),
       end_iso: nextMonthStart.toISOString(),

@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { cleanupItemResources } from "../lib/expire";
 import { logError, logInfo } from "../lib/headers";
 import { isValidId } from "../lib/id";
 import { parseTtlHours, ttlHoursToMs } from "../lib/ttl";
@@ -170,20 +171,21 @@ videosRoutes.put("/videos/:id/parts/:n", async (c) => {
   if (contentLenHeader !== undefined) {
     try {
       uploaded = await mpu.uploadPart(partNumber, body);
-    } catch {
-      // Fallback if runtime rejects stream without exact framing
-      const buf = await c.req.arrayBuffer();
-      if (buf.byteLength > MAX_PART_BODY_BYTES) {
-        return c.json({ error: "Part exceeds maximum part size" }, 413);
-      }
-      uploaded = await mpu.uploadPart(partNumber, buf);
+    } catch (err) {
+      logError("upload_part_stream_failed", err, { id, partNumber });
+      return c.json({ error: "Failed to upload part" }, 502);
     }
   } else {
     const buf = await c.req.arrayBuffer();
     if (buf.byteLength > MAX_PART_BODY_BYTES) {
       return c.json({ error: "Part exceeds maximum part size" }, 413);
     }
-    uploaded = await mpu.uploadPart(partNumber, buf);
+    try {
+      uploaded = await mpu.uploadPart(partNumber, buf);
+    } catch (err) {
+      logError("upload_part_buffer_failed", err, { id, partNumber });
+      return c.json({ error: "Failed to upload part" }, 502);
+    }
   }
 
   return c.json({ part_number: uploaded.partNumber, etag: uploaded.etag });
@@ -235,11 +237,25 @@ videosRoutes.post("/videos/:id/complete", async (c) => {
   }
 
   const mpu = c.env.VIDEOS.resumeMultipartUpload(`v/${id}`, row.upload_id);
+  let completedObj: R2Object;
   try {
-    await mpu.complete(parts);
+    completedObj = await mpu.complete(parts);
   } catch (err) {
     logError("multipart_complete_failed", err, { id });
     return c.json({ error: "Failed to complete multipart upload" }, 400);
+  }
+
+  const maxUploadBytes = Number(c.env.MAX_UPLOAD_BYTES) || 524_288_000;
+  if (completedObj.size > maxUploadBytes) {
+    await Promise.all([
+      c.env.VIDEOS.delete(`v/${id}`).catch(() => {}),
+      c.env.VIDEOS.delete(`t/${id}`).catch(() => {}),
+    ]);
+    await c.env.DB.prepare("DELETE FROM items WHERE id = ?").bind(id).run();
+    return c.json(
+      { error: `Uploaded size ${completedObj.size} exceeds maximum allowed ${maxUploadBytes} bytes` },
+      413,
+    );
   }
 
   const now = Date.now();
@@ -248,13 +264,13 @@ videosRoutes.post("/videos/:id/complete", async (c) => {
 
   await c.env.DB.prepare(
     `UPDATE items
-     SET status = 'active', upload_id = NULL, expires_at = ?
+     SET status = 'active', size = ?, upload_id = NULL, expires_at = ?
      WHERE id = ?`,
   )
-    .bind(expiresAt, id)
+    .bind(completedObj.size, expiresAt, id)
     .run();
 
-  logInfo("video_upload_completed", { id, parts: parts.length, ttl_hours: ttlHours });
+  logInfo("video_upload_completed", { id, size: completedObj.size, parts: parts.length, ttl_hours: ttlHours });
   const shortUrl = new URL(`/${id}`, c.req.url).toString();
   return c.json({ id, short_url: shortUrl, expires_at: expiresAt });
 });
@@ -278,17 +294,7 @@ videosRoutes.delete("/videos/:id/upload", async (c) => {
     return c.json({ error: "Upload already finalized" }, 409);
   }
 
-  if (row.upload_id) {
-    try {
-      await c.env.VIDEOS.resumeMultipartUpload(`v/${id}`, row.upload_id).abort();
-    } catch (err) {
-      logError("multipart_abort_failed", err, { id });
-    }
-  }
-  await Promise.all([
-    envDeleteSafe(c.env.VIDEOS, `v/${id}`),
-    envDeleteSafe(c.env.VIDEOS, `t/${id}`),
-  ]);
+  await cleanupItemResources(c.env, row);
   await c.env.DB.prepare("DELETE FROM items WHERE id = ?").bind(id).run();
 
   logInfo("video_upload_aborted", { id });
@@ -333,11 +339,3 @@ videosRoutes.put("/videos/:id/thumb", async (c) => {
 
   return c.json({ ok: true });
 });
-
-async function envDeleteSafe(bucket: R2Bucket, key: string): Promise<void> {
-  try {
-    await bucket.delete(key);
-  } catch {
-    // best-effort cleanup
-  }
-}

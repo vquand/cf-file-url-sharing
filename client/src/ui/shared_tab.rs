@@ -1,6 +1,8 @@
 use crate::api::{ItemDto, ItemKind, ItemStatus, ScanStatus};
 use crate::config::cache_dir;
-use crate::qr::{copy_qr_image_to_clipboard, encode_qr_png, jpeg_to_gpui_image, png_to_gpui_image};
+use crate::qr::{
+    copy_qr_with_notice, encode_qr_png, jpeg_to_gpui_image, png_to_gpui_image, save_qr_png_dialog,
+};
 use crate::runtime::{format_bytes, format_countdown, open_external_url, spawn_tokio};
 use crate::state::SharedState;
 use crate::ui::theme::{Palette, card_box, pill_badge};
@@ -10,7 +12,6 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,7 +37,7 @@ pub struct SharedTab {
     report_shots: HashMap<String, Arc<Image>>,
     qr_popover: Option<QrPopover>,
     confirm_delete_id: Option<String>,
-    last_refresh_secs: u64,
+    is_active: bool,
 }
 
 impl SharedTab {
@@ -55,10 +56,10 @@ impl SharedTab {
             report_shots: HashMap::new(),
             qr_popover: None,
             confirm_delete_id: None,
-            last_refresh_secs: 0,
+            is_active: false,
         };
 
-        // 1s live countdown ticker + 30s background list refresh
+        // 1s live countdown ticker + 30s background list refresh (only when visible)
         cx.spawn(async move |this, cx| {
             let mut ticks = 0u32;
             loop {
@@ -66,10 +67,13 @@ impl SharedTab {
                 ticks = ticks.wrapping_add(1);
                 let ok = this
                     .update(cx, |this, cx| {
+                        if !this.is_active {
+                            return;
+                        }
                         this.now_ms = chrono::Utc::now().timestamp_millis();
                         if ticks.is_multiple_of(30) {
                             this.refresh(cx);
-                        } else {
+                        } else if !this.items.is_empty() {
                             cx.notify();
                         }
                     })
@@ -83,6 +87,10 @@ impl SharedTab {
 
         tab.refresh(cx);
         tab
+    }
+
+    pub fn set_active(&mut self, active: bool) {
+        self.is_active = active;
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -106,9 +114,7 @@ impl SharedTab {
                     match res {
                         Ok(items) => {
                             this.error = None;
-                            this.last_refresh_secs = (this.now_ms / 1000) as u64;
                             this.shared.update(cx, |s, _| {
-                                s.items_cache = items.clone();
                                 s.server_ok = Some(true);
                             });
                             this.items = items;
@@ -321,13 +327,9 @@ impl SharedTab {
                                         .primary()
                                         .label("Copy QR")
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            let sys = copy_qr_image_to_clipboard(&png_copy, cx);
+                                            let notice = copy_qr_with_notice(&png_copy, cx);
                                             if let Some(pop) = this.qr_popover.as_mut() {
-                                                pop.notice = Some(if sys {
-                                                    "QR image copied to clipboard".into()
-                                                } else {
-                                                    "Copied in-app (install wl-clipboard for system image paste)".into()
-                                                });
+                                                pop.notice = Some(notice.into());
                                             }
                                             cx.notify();
                                         })),
@@ -337,15 +339,7 @@ impl SharedTab {
                                         .outline()
                                         .label("Save PNG")
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            let png = png_save.clone();
-                                            let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-                                            let rx = cx.prompt_for_new_path(&home, Some(&fname));
-                                            cx.spawn(async move |_, _| {
-                                                if let Ok(Ok(Some(path))) = rx.await {
-                                                    let _ = std::fs::write(path, png);
-                                                }
-                                            })
-                                            .detach();
+                                            save_qr_png_dialog(png_save.clone(), &fname, cx);
                                             if let Some(pop) = this.qr_popover.as_mut() {
                                                 pop.notice = Some("Choose destination to save PNG…".into());
                                             }

@@ -1,8 +1,11 @@
 use crate::config::cache_dir;
 use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -160,6 +163,26 @@ pub fn cleanup_temp_file(path: Option<&PathBuf>) {
     }
 }
 
+pub fn cleanup_orphaned_temp_files(active: &[crate::upload::ResumeState]) {
+    let dir = temp_media_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let mut keep: HashSet<PathBuf> = HashSet::new();
+    for r in active {
+        keep.insert(r.file_path.clone());
+        if let Some(t) = &r.thumb_path {
+            keep.insert(t.clone());
+        }
+    }
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() && !keep.contains(&p) {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+}
+
 pub async fn extract_thumbnail(path: &Path, duration_s: Option<f64>) -> Result<PathBuf> {
     let dir = temp_media_dir();
     tokio::fs::create_dir_all(&dir).await?;
@@ -205,12 +228,10 @@ pub async fn extract_thumbnail(path: &Path, duration_s: Option<f64>) -> Result<P
     Ok(out_path)
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct PreparedVideo {
     pub upload_path: PathBuf,
     pub mime: String,
-    pub size: u64,
     pub is_temp: bool,
 }
 
@@ -220,6 +241,7 @@ pub async fn prepare_video_for_upload(
     convert_if_needed: bool,
     compress_to_bytes: Option<u64>,
     progress_tx: Option<mpsc::UnboundedSender<f32>>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<PreparedVideo> {
     let dir = temp_media_dir();
     tokio::fs::create_dir_all(&dir).await?;
@@ -265,26 +287,20 @@ pub async fn prepare_video_for_upload(
             "pipe:1".to_string(),
             out.display().to_string(),
         ];
-        run_ffmpeg_with_progress(&args, probe.duration_s, progress_tx).await?;
-        let meta = tokio::fs::metadata(&out).await?;
+        run_ffmpeg_with_progress(&args, &out, probe.duration_s, progress_tx, cancel).await?;
         return Ok(PreparedVideo {
             upload_path: out,
             mime: "video/mp4".to_string(),
-            size: meta.len(),
             is_temp: true,
         });
     }
 
     match probe.strategy {
-        PrepStrategy::DirectUpload => {
-            let meta = tokio::fs::metadata(input).await?;
-            Ok(PreparedVideo {
-                upload_path: input.to_path_buf(),
-                mime: crate::classify::mime_for_path(input).to_string(),
-                size: meta.len(),
-                is_temp: false,
-            })
-        }
+        PrepStrategy::DirectUpload => Ok(PreparedVideo {
+            upload_path: input.to_path_buf(),
+            mime: crate::classify::mime_for_path(input).to_string(),
+            is_temp: false,
+        }),
         PrepStrategy::RemuxMp4 => {
             let out = dir.join(format!("faststart-{stamp}.mp4"));
             let args = vec![
@@ -299,12 +315,10 @@ pub async fn prepare_video_for_upload(
                 "pipe:1".into(),
                 out.display().to_string(),
             ];
-            run_ffmpeg_with_progress(&args, probe.duration_s, progress_tx).await?;
-            let meta = tokio::fs::metadata(&out).await?;
+            run_ffmpeg_with_progress(&args, &out, probe.duration_s, progress_tx, cancel).await?;
             Ok(PreparedVideo {
                 upload_path: out,
                 mime: "video/mp4".to_string(),
-                size: meta.len(),
                 is_temp: true,
             })
         }
@@ -320,22 +334,18 @@ pub async fn prepare_video_for_upload(
                 "pipe:1".into(),
                 out.display().to_string(),
             ];
-            run_ffmpeg_with_progress(&args, probe.duration_s, progress_tx).await?;
-            let meta = tokio::fs::metadata(&out).await?;
+            run_ffmpeg_with_progress(&args, &out, probe.duration_s, progress_tx, cancel).await?;
             Ok(PreparedVideo {
                 upload_path: out,
                 mime: "video/webm".to_string(),
-                size: meta.len(),
                 is_temp: true,
             })
         }
         PrepStrategy::TranscodeMp4 => {
             if !convert_if_needed {
-                let meta = tokio::fs::metadata(input).await?;
                 return Ok(PreparedVideo {
                     upload_path: input.to_path_buf(),
                     mime: crate::classify::mime_for_path(input).to_string(),
-                    size: meta.len(),
                     is_temp: false,
                 });
             }
@@ -360,12 +370,10 @@ pub async fn prepare_video_for_upload(
                 "pipe:1".into(),
                 out.display().to_string(),
             ];
-            run_ffmpeg_with_progress(&args, probe.duration_s, progress_tx).await?;
-            let meta = tokio::fs::metadata(&out).await?;
+            run_ffmpeg_with_progress(&args, &out, probe.duration_s, progress_tx, cancel).await?;
             Ok(PreparedVideo {
                 upload_path: out,
                 mime: "video/mp4".to_string(),
-                size: meta.len(),
                 is_temp: true,
             })
         }
@@ -374,9 +382,15 @@ pub async fn prepare_video_for_upload(
 
 async fn run_ffmpeg_with_progress(
     args: &[String],
+    out_path: &Path,
     duration_s: Option<f64>,
     progress_tx: Option<mpsc::UnboundedSender<f32>>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<()> {
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(anyhow!("Upload cancelled"));
+    }
+
     let mut child = Command::new("ffmpeg")
         .args(args)
         .stdout(Stdio::piped())
@@ -384,22 +398,56 @@ async fn run_ffmpeg_with_progress(
         .spawn()
         .context("spawning ffmpeg")?;
 
+    let mut poll = tokio::time::interval(Duration::from_millis(200));
     if let Some(stdout) = child.stdout.take() {
         let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if let (Some(tx), Some(dur)) = (&progress_tx, duration_s)
-                && dur > 0.0
-                && let Some(us_str) = line.strip_prefix("out_time_us=")
-                && let Ok(us) = us_str.trim().parse::<f64>()
-            {
-                let pct = ((us / 1_000_000.0) / dur).clamp(0.0, 1.0) as f32;
-                let _ = tx.send(pct);
+        loop {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                let _ = tokio::fs::remove_file(out_path).await;
+                return Err(anyhow!("Upload cancelled"));
+            }
+            tokio::select! {
+                line_res = lines.next_line() => {
+                    match line_res {
+                        Ok(Some(line)) => {
+                            if let (Some(tx), Some(dur)) = (&progress_tx, duration_s)
+                                && dur > 0.0
+                                && let Some(us_str) = line.strip_prefix("out_time_us=")
+                                && let Ok(us) = us_str.trim().parse::<f64>()
+                            {
+                                let pct = ((us / 1_000_000.0) / dur).clamp(0.0, 1.0) as f32;
+                                let _ = tx.send(pct);
+                            }
+                        }
+                        Ok(None) | Err(_) => break,
+                    }
+                }
+                _ = poll.tick() => {}
             }
         }
     }
 
-    let status = child.wait().await?;
+    let status = tokio::select! {
+        st = child.wait() => st?,
+        _ = async {
+            loop {
+                poll.tick().await;
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    break;
+                }
+            }
+        } => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            let _ = tokio::fs::remove_file(out_path).await;
+            return Err(anyhow!("Upload cancelled"));
+        }
+    };
+
     if !status.success() {
+        let _ = tokio::fs::remove_file(out_path).await;
         return Err(anyhow!("ffmpeg exited with status {status}"));
     }
     Ok(())

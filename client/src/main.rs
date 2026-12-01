@@ -61,11 +61,14 @@ fn main() {
     }
     let mut activate_rx = start_single_instance_listener(sock.clone());
 
+    // Reclaim orphaned ffmpeg/upload temp files left by crashes without touching active resumes.
+    media::cleanup_orphaned_temp_files(&upload::load_resumable_uploads());
+
     application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         apply_cfshare_theme(cx);
-        cx.bind_keys([KeyBinding::new("ctrl-v", PasteToShare, None)]);
+        cx.bind_keys([KeyBinding::new("ctrl-v", PasteToShare, Some("ShareTab"))]);
 
         let shared = cx.new(|_| SharedState::load());
         let opts = WindowOptions {

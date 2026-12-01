@@ -8,12 +8,13 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use settings_tab::SettingsTab;
-use share_tab::{AppNotify, ShareTab};
+use share_tab::{AppNotify, PasteToShare, ShareTab};
 use shared_tab::SharedTab;
 use theme::{Palette, pill_badge};
 
 pub struct AppShell {
     shared: Entity<SharedState>,
+    focus_handle: FocusHandle,
     active_tab: usize,
     share_tab: Entity<ShareTab>,
     shared_tab: Entity<SharedTab>,
@@ -23,9 +24,12 @@ pub struct AppShell {
 
 impl AppShell {
     pub fn new(shared: Entity<SharedState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
         let share_tab = cx.new(|cx| ShareTab::new(shared.clone(), window, cx));
         let shared_tab = cx.new(|cx| SharedTab::new(shared.clone(), window, cx));
         let settings_tab = cx.new(|cx| SettingsTab::new(shared.clone(), window, cx));
+
+        share_tab.update(cx, |tab, cx| tab.focus_input(window, cx));
 
         let sub = cx.subscribe(&share_tab, |this, _, ev: &AppNotify, cx| {
             if matches!(ev, AppNotify::ShareSucceeded) {
@@ -35,6 +39,7 @@ impl AppShell {
 
         Self {
             shared,
+            focus_handle,
             active_tab: 0,
             share_tab,
             shared_tab,
@@ -43,14 +48,23 @@ impl AppShell {
         }
     }
 
-    pub fn select_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
+    pub fn select_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active_tab = idx;
-        if idx == 1 {
+        self.shared_tab.update(cx, |t, _| t.set_active(idx == 1));
+        if idx == 0 {
+            self.share_tab.update(cx, |t, cx| t.focus_input(window, cx));
+        } else if idx == 1 {
             self.shared_tab.update(cx, |t, cx| t.refresh(cx));
         } else if idx == 2 {
             self.settings_tab.update(cx, |t, cx| t.refresh_usage(false, cx));
         }
         cx.notify();
+    }
+}
+
+impl Focusable for AppShell {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
     }
 }
 
@@ -75,6 +89,15 @@ impl Render for AppShell {
             .size_full()
             .bg(p.bg)
             .text_color(p.fg)
+            .track_focus(&self.focus_handle)
+            .when(self.active_tab == 0, |this| {
+                this.key_context("ShareTab").on_action(cx.listener(
+                    |this, _: &PasteToShare, window, cx| {
+                        this.share_tab
+                            .update(cx, |tab, cx| tab.handle_paste_action(window, cx));
+                    },
+                ))
+            })
             .child(
                 div()
                     .flex()
@@ -105,8 +128,8 @@ impl Render for AppShell {
                             .child(Tab::new().label("Share"))
                             .child(Tab::new().label("Shared"))
                             .child(Tab::new().label("Settings"))
-                            .on_click(move |idx, _, cx| {
-                                view_entity.update(cx, |this, cx| this.select_tab(*idx, cx));
+                            .on_click(move |idx, window, cx| {
+                                view_entity.update(cx, |this, cx| this.select_tab(*idx, window, cx));
                             }),
                     )
                     .child(status_pill),

@@ -21,6 +21,16 @@ async function incrementViews(env: Env, id: string): Promise<void> {
   }
 }
 
+function rangeNotSatisfiable(totalSize: number): Response {
+  return new Response("Range Not Satisfiable", {
+    status: 416,
+    headers: {
+      "Content-Range": `bytes */${totalSize}`,
+      "Accept-Ranges": "bytes",
+    },
+  });
+}
+
 publicRoutes.get("/", () => htmlResponse(renderNotFoundPage(), 404));
 
 publicRoutes.get("/api/resolve/:id", async (c) => {
@@ -127,10 +137,55 @@ publicRoutes.on(["GET", "HEAD"], "/m/:id{[0-9A-Za-z]{8}}", async (c) => {
     return c.text("Expired", 410);
   }
 
-  const obj = await c.env.VIDEOS.get(`v/${id}`, {
-    range: c.req.raw.headers,
-    onlyIf: c.req.raw.headers,
-  });
+  const rangeHeader = c.req.header("Range");
+  const hasRange = Boolean(rangeHeader);
+
+  if (c.req.method === "HEAD") {
+    const head = await c.env.VIDEOS.head(`v/${id}`);
+    if (!head) {
+      return c.text("Not found", 404);
+    }
+    const headers = new Headers();
+    head.writeHttpMetadata(headers);
+    headers.set("Content-Type", row.mime || "video/mp4");
+    headers.set("ETag", head.httpEtag);
+    headers.set("Accept-Ranges", "bytes");
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("X-Robots-Tag", "noindex");
+    headers.set("Cache-Control", "private, max-age=300");
+    headers.set("Content-Length", head.size.toString());
+    return new Response(null, { status: 200, headers });
+  }
+
+  // Validate single byte-range syntax against known size so out-of-bounds returns 416 consistently
+  if (rangeHeader) {
+    const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+    if (m && m[1] !== "") {
+      const start = Number(m[1]);
+      const endReq = m[2] !== "" ? Number(m[2]) : null;
+      const head = await c.env.VIDEOS.head(`v/${id}`);
+      if (!head) return c.text("Not found", 404);
+      if ((endReq !== null && endReq < start) || start >= head.size) {
+        return rangeNotSatisfiable(head.size);
+      }
+    }
+  }
+
+  let obj: R2ObjectBody | R2Object | null;
+  try {
+    obj = await c.env.VIDEOS.get(`v/${id}`, {
+      range: c.req.raw.headers,
+      onlyIf: c.req.raw.headers,
+    });
+  } catch (err) {
+    if (hasRange) {
+      const head = await c.env.VIDEOS.head(`v/${id}`);
+      if (!head) return c.text("Not found", 404);
+      return rangeNotSatisfiable(head.size);
+    }
+    logError("r2_get_failed", err, { id });
+    return c.text("Failed to read video", 502);
+  }
 
   if (!obj) {
     return c.text("Not found", 404);
@@ -159,7 +214,7 @@ publicRoutes.on(["GET", "HEAD"], "/m/:id{[0-9A-Za-z]{8}}", async (c) => {
   }
 
   let status = 200;
-  if (obj.range && c.req.header("Range") && obj.size > 0) {
+  if (obj.range && hasRange) {
     let offset = 0;
     let length = obj.size;
     if ("suffix" in obj.range && obj.range.suffix !== undefined) {
@@ -170,16 +225,16 @@ publicRoutes.on(["GET", "HEAD"], "/m/:id{[0-9A-Za-z]{8}}", async (c) => {
       offset = r.offset ?? 0;
       length = r.length ?? obj.size - offset;
     }
+    if (obj.size === 0 || offset < 0 || offset >= obj.size || length <= 0) {
+      await obj.body.cancel().catch(() => {});
+      return rangeNotSatisfiable(obj.size);
+    }
     const end = offset + length - 1;
     status = 206;
     headers.set("Content-Range", `bytes ${offset}-${end}/${obj.size}`);
     headers.set("Content-Length", length.toString());
   } else {
     headers.set("Content-Length", obj.size.toString());
-  }
-
-  if (c.req.method === "HEAD") {
-    return new Response(null, { status, headers });
   }
 
   return new Response(obj.body, { status, headers });

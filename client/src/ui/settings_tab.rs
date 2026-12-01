@@ -41,6 +41,7 @@ pub struct SettingsTab {
     usage: Option<UsageResponse>,
     usage_loading: bool,
     usage_error: Option<String>,
+    pending_max_mb: Option<u64>,
 
     _subs: Vec<Subscription>,
 }
@@ -148,6 +149,7 @@ impl SettingsTab {
             usage: None,
             usage_loading: false,
             usage_error: None,
+            pending_max_mb: None,
             _subs: vec![sub_plan],
         }
     }
@@ -408,17 +410,29 @@ impl SettingsTab {
                     this.usage_loading = false;
                     match res {
                         Ok(u) => {
-                            // Auto-adjust local upload limit if plan_override is Auto and still on default
-                            let rec = u.recommended_max_upload_bytes;
-                            this.shared.update(cx, |s, _| {
-                                s.server_ok = Some(true);
-                                if s.config.plan_override == PlanOverride::Auto
-                                    && (s.config.max_upload_bytes == DEFAULT_MAX_UPLOAD_BYTES
-                                        || s.config.max_upload_bytes == FREE_MAX_UPLOAD_BYTES)
-                                {
-                                    s.config.max_upload_bytes = rec;
+                            // Auto-adjust local upload limit only when plan is positively known
+                            if u.plan == "paid" || u.plan == "free" {
+                                let rec = u.recommended_max_upload_bytes;
+                                let mut adjusted_mb = None;
+                                this.shared.update(cx, |s, _| {
+                                    s.server_ok = Some(true);
+                                    if s.config.plan_override == PlanOverride::Auto
+                                        && (s.config.max_upload_bytes == DEFAULT_MAX_UPLOAD_BYTES
+                                            || s.config.max_upload_bytes == FREE_MAX_UPLOAD_BYTES)
+                                        && s.config.max_upload_bytes != rec
+                                    {
+                                        s.config.max_upload_bytes = rec;
+                                        adjusted_mb = Some(rec / (1024 * 1024));
+                                    }
+                                });
+                                if let Some(mb) = adjusted_mb {
+                                    this.pending_max_mb = Some(mb);
                                 }
-                            });
+                            } else {
+                                this.shared.update(cx, |s, _| {
+                                    s.server_ok = Some(true);
+                                });
+                            }
                             this.usage = Some(u);
                         }
                         Err(e) => {
@@ -626,7 +640,11 @@ impl SettingsTab {
 }
 
 impl Render for SettingsTab {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(mb) = self.pending_max_mb.take() {
+            self.max_mb_input
+                .update(cx, |s, cx| s.set_value(mb.to_string(), window, cx));
+        }
         let p = Palette::from_cx(cx);
 
         div()

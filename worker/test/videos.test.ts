@@ -136,6 +136,20 @@ describe("M2 Video multipart & streaming", () => {
     expect(slice[0]).toBe(0);
     expect(slice[99]).toBe(99);
 
+    // HEAD /m/:id returns headers with empty body
+    const headRes = await SELF.fetch(`http://example.com/m/${id}`, { method: "HEAD" });
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get("Accept-Ranges")).toBe("bytes");
+    expect(headRes.headers.get("Content-Length")).toBe(String(totalSize));
+    expect((await headRes.arrayBuffer()).byteLength).toBe(0);
+
+    // Out-of-range request returns 416 Range Not Satisfiable
+    const oob = await SELF.fetch(`http://example.com/m/${id}`, {
+      headers: { Range: "bytes=99999999-" },
+    });
+    expect(oob.status).toBe(416);
+    expect(oob.headers.get("Content-Range")).toBe(`bytes */${totalSize}`);
+
     // Generic download filename
     const dl = await SELF.fetch(`http://example.com/m/${id}?dl=1`);
     expect(dl.status).toBe(200);

@@ -1,4 +1,4 @@
-use crate::api::{ApiClient, ItemDto};
+use crate::api::ApiClient;
 use crate::config::{AppConfig, get_secret, set_secret};
 use crate::media::FfmpegTools;
 use anyhow::Result;
@@ -11,7 +11,6 @@ pub struct SharedState {
     pub keyring_error: Option<String>,
     pub ffmpeg: FfmpegTools,
     pub server_ok: Option<bool>,
-    pub items_cache: Vec<ItemDto>,
 }
 
 impl SharedState {
@@ -42,7 +41,6 @@ impl SharedState {
             keyring_error,
             ffmpeg: FfmpegTools::detect(),
             server_ok: None,
-            items_cache: Vec::new(),
         }
     }
 
