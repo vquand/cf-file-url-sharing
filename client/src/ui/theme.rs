@@ -1,7 +1,6 @@
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 
-#[allow(dead_code)]
 #[derive(Clone)]
 pub struct Palette {
     pub bg: Hsla,

@@ -62,7 +62,6 @@ pub fn format_duration(secs: f64) -> String {
     }
 }
 
-#[allow(dead_code)]
 pub fn format_countdown(ms_left: i64) -> (String, bool) {
     if ms_left <= 0 {
         return ("expired".to_string(), true);

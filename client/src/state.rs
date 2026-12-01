@@ -3,7 +3,6 @@ use crate::config::{AppConfig, get_secret, set_secret};
 use crate::media::FfmpegTools;
 use anyhow::Result;
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct SharedState {
     pub config: AppConfig,
@@ -52,7 +51,6 @@ impl SharedState {
         ApiClient::new(&self.config.worker_url, tok)
     }
 
-    #[allow(dead_code)]
     pub fn save_secrets(&mut self, api_token: String, cf_api_token: String) -> Result<()> {
         set_secret("api_token", api_token.trim())?;
         set_secret("cf_api_token", cf_api_token.trim())?;

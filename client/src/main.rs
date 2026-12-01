@@ -7,6 +7,7 @@ mod runtime;
 mod state;
 mod ui;
 mod upload;
+mod wizard;
 
 use futures::StreamExt as _;
 use gpui_kit::assets::Assets;

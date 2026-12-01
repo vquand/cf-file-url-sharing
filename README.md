@@ -1,2 +1,73 @@
-# cf-file-url-sharing
-Use Cloudflare infra to create quick URL, store temporally videos for sharing with friends. Require a cloudflare account.
+# cf-file-url-sharing (`cfshare`)
+
+Personal temporary URL shortener and video sharing tool backed by **Cloudflare Workers + D1 + R2**, paired with a native **Rust (`gpui`)** desktop client for Arch Linux.
+
+## Features
+
+- **Same-length links for everything:** Every shared URL and video uses an 8-character random base62 ID (`https://s.<subdomain>.workers.dev/Ab3dE9xQ`). Original video filenames never appear in URLs, R2 keys, or the public player page.
+- **Configurable expiry:** `2h`, `12h`, `24h` (default), or `48h`. Expired links and videos return cute self-contained **Nimbus** 410/404 pages. A 15-minute cron cleans expired R2 objects and tombstones rows (purging tombstones after 30 days).
+- **Malicious URL protection + standalone scanner:**
+  - Shortened links render a tiny animated loading page and check both an async **Cloudflare URL Scanner v2** verdict and a live **1.1.1.1 Security DNS** (`security.cloudflare-dns.com`) lookup before redirecting.
+  - Malicious or suspicious URLs stop at a red warning report card (with Radar link, screenshot, and plain-text URL) and a red **Proceed anyway** button.
+  - **Scan only** mode in the client checks any URL without creating a shortlink.
+- **In-browser video streaming (up to 500 MB default on Workers Paid):**
+  - Client splits videos into 50 MiB chunks, uploads parts in parallel with retry + crash resume, and streams via HTTP `206 Partial Content` (`Range` requests) in a clean dark player page.
+  - Optional `ffmpeg`/`ffprobe` integration remuxes browser-friendly videos to `+faststart` MP4, offers conversion for incompatible codecs, generates thumbnails, and can compress oversized videos to fit.
+- **Native Rust `gpui` desktop client:**
+  - **Share tab:** Drop local videos (`mp4`, `mov`, `webm`, `mkv`, `m4v`), paste URLs or paths (`Ctrl+V`), generate offline or shortened QR codes (`Copy QR` / `Save PNG`).
+  - **Shared tab:** Active shares with 1s live countdowns, thumbnails/favicons, clickable scan reports, QR modal, and instant delete.
+  - **Settings tab:** One-click Cloudflare setup/redeploy wizard driving `npx wrangler`, OS keyring token storage, plan-aware upload limits, and a usage dashboard with free-tier allowance ring gauges and month-end projections.
+
+> **GNOME Wayland note:** Drag-and-drop works for local video files (`text/uri-list`). Dragging web links directly from a browser does not cross Wayland in `gpui`, so use `Ctrl+V` or the input box for URLs. Install `wl-clipboard` if you want **Copy QR** to paste PNG images into external Wayland apps.
+
+## Prerequisites (Arch Linux)
+
+- Rust toolchain (`rustc` / `cargo`) + Vulkan ICD driver (e.g. `nvidia-utils`, `vulkan-radeon`, or `vulkan-intel`)
+- `nodejs` and `npm` (`sudo pacman -S nodejs npm`) for deploying/updating the Worker via `wrangler`
+- Optional: `ffmpeg` (`sudo pacman -S ffmpeg`) for video remuxing/transcoding/thumbnails
+- Optional: `wl-clipboard` (`sudo pacman -S wl-clipboard`) for system-wide QR image clipboard copy
+
+## Quick Start
+
+### 1. Build & install the desktop client
+
+```bash
+./packaging/install.sh
+```
+
+This builds `target/release/cfshare` and installs the binary, Nimbus icon, and `.desktop` launcher into `~/.local/`.
+
+### 2. Deploy the Cloudflare backend (via UI Wizard)
+
+1. Launch **cfshare** and open the **Settings** tab.
+2. *(Recommended)* Click **Create CF API Token** and create a token with:
+   - `Account -> URL Scanner: Edit`
+   - `Account -> Account Analytics: Read`
+   - `Account -> Billing: Read`
+   Paste it into **Cloudflare API Token**.
+3. Click **Setup / Redeploy Backend** — the wizard runs `npm install`, `wrangler login` (opens your browser), provisions R2 (`cfshare-videos`) + D1 (`cfshare`), configures R2 3-day safety lifecycle rules, applies remote D1 migrations, generates and sets `API_TOKEN`, deploys to `workers.dev`, saves your URL + tokens to `~/.config/cfshare/config.toml` and the OS keyring, and verifies `/api/health`.
+
+## Local Development
+
+### Worker (`worker/`)
+
+```bash
+cd worker
+npm install
+npx wrangler d1 migrations apply cfshare --local -y
+npm test
+npx tsc --noEmit
+npx wrangler dev --port 8787
+```
+
+For local dev auth, put `API_TOKEN=...` in `worker/.dev.vars` (gitignored).
+
+### Client (`client/`)
+
+```bash
+cargo test -p cfshare
+cargo clippy -p cfshare -- -D warnings
+cargo run -p cfshare
+```
+
+See [docs/DESIGN.md](docs/DESIGN.md) for architecture, schema, and API details.

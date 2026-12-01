@@ -4,7 +4,6 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 524_288_000;
-#[allow(dead_code)]
 pub const FREE_MAX_UPLOAD_BYTES: u64 = 104_857_600;
 const KEYRING_SERVICE: &str = "cfshare";
 
@@ -17,7 +16,6 @@ pub enum PlanOverride {
     Free,
 }
 
-#[allow(dead_code)]
 impl PlanOverride {
     pub fn as_worker_var(&self) -> &'static str {
         match self {
@@ -106,7 +104,6 @@ impl AppConfig {
         cfg
     }
 
-    #[allow(dead_code)]
     pub fn save(&self) -> Result<()> {
         let path = config_path();
         if let Some(parent) = path.parent() {
@@ -127,7 +124,6 @@ pub fn get_secret(key: &str) -> Result<Option<String>> {
     }
 }
 
-#[allow(dead_code)]
 pub fn set_secret(key: &str, value: &str) -> Result<()> {
     let entry = keyring::Entry::new(KEYRING_SERVICE, key)?;
     if value.is_empty() {
