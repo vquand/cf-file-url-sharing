@@ -8,3 +8,4 @@ Terminal=false
 Categories=Utility;Network;
 MimeType=video/mp4;video/quicktime;video/webm;video/x-matroska;
 StartupNotify=true
+StartupWMClass=cfshare

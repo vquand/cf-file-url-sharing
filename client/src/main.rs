@@ -11,14 +11,14 @@ mod wizard;
 
 use futures::StreamExt as _;
 use gpui_kit::assets::Assets;
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::*;
 use state::SharedState;
 use std::io::Write as _;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use tokio::net::UnixListener;
-use ui::AppShell;
+use ui::{AppShell, CloseWindow};
 use ui::share_tab::PasteToShare;
 use ui::theme::apply_cfshare_theme;
 
@@ -65,13 +65,27 @@ fn main() {
     media::cleanup_orphaned_temp_files(&upload::load_resumable_uploads());
 
     application().with_assets(Assets).run(move |cx| {
+        cx.set_app_identity("cfshare", "cfshare");
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         apply_cfshare_theme(cx);
-        cx.bind_keys([KeyBinding::new("ctrl-v", PasteToShare, Some("ShareTab"))]);
+        cx.bind_keys([
+            KeyBinding::new("ctrl-v", PasteToShare, Some("ShareTab")),
+            KeyBinding::new("escape", CloseWindow, None),
+        ]);
+        cx.on_action(|_: &CloseWindow, cx| {
+            cx.quit();
+        });
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
 
         let shared = cx.new(|_| SharedState::load());
         let opts = WindowOptions {
+            app_id: Some("cfshare".into()),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
                 size(px(960.), px(720.)),
@@ -80,9 +94,9 @@ fn main() {
             window_min_size: Some(size(px(720.), px(540.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("cfshare".into()),
-                ..Default::default()
+                ..TitleBar::title_bar_options()
             }),
-            ..Default::default()
+            ..TitleBar::window_options()
         };
 
         let (win_handle, _) = open_window(opts, cx, |window, cx| {

@@ -4,6 +4,7 @@ pub mod shared_tab;
 pub mod theme;
 
 use crate::state::SharedState;
+use gpui_kit::component::TitleBar;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -11,6 +12,8 @@ use settings_tab::SettingsTab;
 use share_tab::{AppNotify, PasteToShare, ShareTab};
 use shared_tab::SharedTab;
 use theme::{Palette, pill_badge};
+
+actions!(cfshare, [CloseWindow]);
 
 pub struct AppShell {
     shared: Entity<SharedState>,
@@ -69,10 +72,11 @@ impl Focusable for AppShell {
 }
 
 impl Render for AppShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::from_cx(cx);
         let state = self.shared.read(cx);
         let configured = !state.config.worker_url.trim().is_empty() && state.api_token.is_some();
+        let client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
 
         let status_pill = match state.server_ok {
             Some(true) => pill_badge("CONNECTED", p.success),
@@ -90,6 +94,10 @@ impl Render for AppShell {
             .bg(p.bg)
             .text_color(p.fg)
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|_, _: &CloseWindow, window, cx| {
+                window.remove_window();
+                cx.quit();
+            }))
             .when(self.active_tab == 0, |this| {
                 this.key_context("ShareTab").on_action(cx.listener(
                     |this, _: &PasteToShare, window, cx| {
@@ -97,6 +105,29 @@ impl Render for AppShell {
                             .update(cx, |tab, cx| tab.handle_paste_action(window, cx));
                     },
                 ))
+            })
+            .when(client_decorated, |this| {
+                this.child(
+                    TitleBar::new()
+                        .on_close_window(|_, window, cx| {
+                            window.remove_window();
+                            cx.quit();
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(p.accent))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.fg)
+                                        .child("cfshare"),
+                                ),
+                        ),
+                )
             })
             .child(
                 div()
