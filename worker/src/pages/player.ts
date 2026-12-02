@@ -1,0 +1,83 @@
+import { escapeHtml } from "../lib/headers";
+import type { ItemRow } from "../types";
+
+export function renderPlayerPage(row: Pick<ItemRow, "id" | "expires_at" | "has_thumb" | "mime">): string {
+  const id = escapeHtml(row.id);
+  const posterAttr = row.has_thumb === 1 ? ` poster="/t/${id}"` : "";
+  const mime = escapeHtml(row.mime ?? "video/mp4");
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Shared video</title>
+<style>
+:root{
+  --bg:#0b0e15;--panel:#131823;--border:#232b3e;--fg:#eef2ff;--muted:#93a0bd;--accent:#7c9cff;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+body{display:flex;flex-direction:column}
+header{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:12px 18px;background:var(--panel);border-bottom:1px solid var(--border);
+  flex-wrap:wrap;
+}
+.title{display:flex;align-items:center;gap:10px;font-weight:600;font-size:.95rem}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--accent);display:inline-block}
+.right{display:flex;align-items:center;gap:10px}
+.chip{
+  font-size:.82rem;color:var(--muted);background:rgba(124,156,255,.12);
+  border:1px solid rgba(124,156,255,.28);padding:5px 11px;border-radius:999px;
+}
+.btn{
+  display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border-radius:9px;
+  background:var(--accent);color:#0b1020;font-weight:600;font-size:.86rem;text-decoration:none;
+}
+.btn:hover{filter:brightness(1.08)}
+main{
+  flex:1;display:flex;align-items:center;justify-content:center;padding:12px;min-height:0;
+}
+video{
+  max-width:100%;max-height:100%;width:100%;height:auto;max-height:calc(100vh - 84px);
+  border-radius:12px;background:#000;outline:none;
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="title"><span class="dot"></span><span>Shared video</span></div>
+  <div class="right">
+    <span class="chip" id="exp-chip" data-exp="${row.expires_at}">expires soon</span>
+    <a class="btn" href="/m/${id}?dl=1">Download</a>
+  </div>
+</header>
+<main>
+  <video controls playsinline preload="metadata"${posterAttr}>
+    <source src="/m/${id}" type="${mime}">
+  </video>
+</main>
+<script>
+(() => {
+  const chip = document.getElementById("exp-chip");
+  const exp = Number(chip.dataset.exp);
+  function tick() {
+    const ms = exp - Date.now();
+    if (ms <= 0) {
+      chip.textContent = "expired";
+      return;
+    }
+    const totalMin = Math.floor(ms / 60000);
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    chip.textContent = h > 0 ? "expires in " + h + "h " + m + "m" : "expires in " + Math.max(1, m) + "m";
+  }
+  tick();
+  setInterval(tick, 30000);
+})();
+</script>
+</body>
+</html>`;
+}

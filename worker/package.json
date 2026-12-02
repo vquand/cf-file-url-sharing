@@ -1,0 +1,24 @@
+{
+  "name": "cfshare-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types --strict-vars=false",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "e2e": "node e2e/smoke.mjs"
+  },
+  "dependencies": {
+    "hono": "^4.12.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.0.0",
+    "playwright-core": "^1.65.2",
+    "typescript": "^5.8.0",
+    "vitest": "^4.0.0",
+    "wrangler": "^4.0.0"
+  }
+}
