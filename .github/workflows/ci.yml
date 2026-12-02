@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    name: Worker (typecheck + unit tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  browser:
+    name: Browser smoke (Playwright + wrangler dev)
+    runs-on: ubuntu-latest
+    needs: worker
+    defaults:
+      run:
+        working-directory: worker
+    env:
+      API_TOKEN: ci-test-token
+      BASE_URL: http://localhost:8787
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - run: npm ci
+      - name: Install ffmpeg and Chrome
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          which google-chrome || (npx playwright-core install --with-deps chrome)
+      - name: Generate test video
+        run: ffmpeg -loglevel error -y -f lavfi -i testsrc=duration=3:size=320x240:rate=24 -c:v libx264 -pix_fmt yuv420p "$RUNNER_TEMP/smoke.mp4"
+      - name: Start local worker
+        run: |
+          echo "API_TOKEN=$API_TOKEN" > .dev.vars
+          npx wrangler d1 migrations apply cfshare --local
+          nohup npx wrangler dev --local --port 8787 > "$RUNNER_TEMP/wrangler.log" 2>&1 &
+          for i in $(seq 1 30); do curl -sf -H "Authorization: Bearer $API_TOKEN" "$BASE_URL/api/health" && exit 0; sleep 2; done
+          cat "$RUNNER_TEMP/wrangler.log"; exit 1
+      - name: Browser smoke test
+        run: npm run e2e
+        env:
+          MP4_PATH: ${{ runner.temp }}/smoke.mp4
+      - name: Worker log
+        if: failure()
+        run: cat "$RUNNER_TEMP/wrangler.log"
+
+  client:
+    name: Client (Rust build + clippy + tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install system libraries (gpui, keyring, notifications)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev \
+            libwayland-dev libvulkan-dev libfontconfig1-dev libfreetype6-dev \
+            libdbus-1-dev libasound2-dev libssl-dev
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
