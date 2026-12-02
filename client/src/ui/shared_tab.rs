@@ -172,7 +172,10 @@ impl SharedTab {
                     .detach();
                 }
             } else if item.kind == ItemKind::Url
-                && item.scan_status == Some(ScanStatus::Clean)
+                && !matches!(
+                    item.scan_status,
+                    Some(ScanStatus::Pending | ScanStatus::Malicious | ScanStatus::Suspicious)
+                )
                 && let Some(target) = item.target_url.as_deref()
                 && let Ok(parsed) = url::Url::parse(target)
                 && let Some(host) = parsed.host_str()

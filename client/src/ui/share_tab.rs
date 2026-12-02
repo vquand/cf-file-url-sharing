@@ -502,6 +502,7 @@ impl ShareTab {
             return;
         };
 
+        let restore = staged.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let (ui_prog_tx, ui_prog_rx) = futures::channel::mpsc::unbounded::<UploadProgress>();
         let (done_tx, done_rx) = futures::channel::oneshot::channel();
@@ -604,7 +605,7 @@ impl ShareTab {
             let _ = done_tx.send(result);
         });
 
-        self.attach_upload_listeners(ui_prog_rx, done_rx, cx);
+        self.attach_upload_listeners(ui_prog_rx, done_rx, Some(restore), cx);
     }
 
     fn resume_unfinished_upload(&mut self, resume: ResumeState, cx: &mut Context<Self>) {
@@ -662,13 +663,14 @@ impl ShareTab {
             let _ = done_tx.send(res);
         });
 
-        self.attach_upload_listeners(ui_prog_rx, done_rx, cx);
+        self.attach_upload_listeners(ui_prog_rx, done_rx, None, cx);
     }
 
     fn attach_upload_listeners(
         &mut self,
         mut ui_prog_rx: futures::channel::mpsc::UnboundedReceiver<UploadProgress>,
         done_rx: futures::channel::oneshot::Receiver<anyhow::Result<(crate::api::CompleteVideoResponse, Vec<u8>)>>,
+        restore_on_err: Option<StagedVideoInfo>,
         cx: &mut Context<Self>,
     ) {
         use futures::StreamExt as _;
@@ -706,6 +708,18 @@ impl ShareTab {
                         }
                         Err(e) => {
                             this.stage_error = Some(e.to_string());
+                            // Keep the video staged for retry, unless a resume entry now owns it
+                            // (it shows in the Resume list) or the user already staged something else.
+                            if let Some(mut v) = restore_on_err
+                                && this.staged_video.is_none()
+                                && !this.resumable.iter().any(|r| {
+                                    r.file_path == v.path
+                                        || (v.thumb_path.is_some() && r.thumb_path == v.thumb_path)
+                                })
+                            {
+                                v.thumb_path = v.thumb_path.filter(|p| p.exists());
+                                this.staged_video = Some(v);
+                            }
                         }
                     }
                     cx.notify();

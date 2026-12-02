@@ -115,9 +115,13 @@ export async function submitUrlScan(
   }
 }
 
+// Default for background callers; the public redirect path passes a shorter one.
+const SCAN_FETCH_TIMEOUT_MS = 10_000;
+
 export async function fetchUrlScanResult(
   env: Env,
   uuid: string,
+  timeoutMs = SCAN_FETCH_TIMEOUT_MS,
 ): Promise<
   | { state: "pending" }
   | { state: "done"; status: Exclude<ScanStatus, "pending" | "error">; report: ScanReport }
@@ -133,6 +137,7 @@ export async function fetchUrlScanResult(
       `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.accountId)}/urlscanner/v2/result/${encodeURIComponent(uuid)}`,
       {
         headers: { Authorization: `Bearer ${cfg.token}` },
+        signal: AbortSignal.timeout(timeoutMs),
       },
     );
 
@@ -209,7 +214,7 @@ export async function submitAndSaveItemScan(env: Env, id: string, url: string): 
   logInfo("scan_submitted", { id, uuid: submitted.uuid });
 }
 
-const MAX_PENDING_SCAN_AGE_MS = 10 * 60 * 1000;
+export const MAX_PENDING_SCAN_AGE_MS = 10 * 60 * 1000;
 
 export async function refreshPendingItemScans(env: Env, limit: number): Promise<number> {
   if (!cfScannerConfig(env)) return 0;

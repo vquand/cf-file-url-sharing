@@ -17,7 +17,7 @@ use state::SharedState;
 use std::io::Write as _;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use tokio::io::{AsyncBufReadExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 use tokio::net::UnixListener;
 use ui::{AppShell, CloseWindow};
 use ui::share_tab::PasteToShare;
@@ -51,17 +51,26 @@ fn start_single_instance_listener(
         if let Ok(listener) = UnixListener::bind(&sock) {
             loop {
                 if let Ok((stream, _)) = listener.accept().await {
-                    let mut line = String::new();
-                    let mut reader = BufReader::new(stream);
-                    let arg = match reader.read_line(&mut line).await {
-                        Ok(_) => line
+                    // Per-connection task + timeout: a silent client must not block the accept loop.
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        let mut line = String::new();
+                        // Cap the line so a client streaming without a newline cannot grow memory.
+                        let mut reader = BufReader::new(stream.take(8192));
+                        let read = tokio::time::timeout(
+                            std::time::Duration::from_secs(1),
+                            reader.read_line(&mut line),
+                        )
+                        .await;
+                        // Silent or broken clients must not trigger an activation.
+                        let Ok(Ok(_)) = read else { return };
+                        let arg = line
                             .trim()
                             .strip_prefix("open:")
                             .map(|s| s.to_string())
-                            .filter(|s| !s.is_empty()),
-                        Err(_) => None,
-                    };
-                    let _ = tx.unbounded_send(arg);
+                            .filter(|s| !s.is_empty());
+                        let _ = tx.unbounded_send(arg);
+                    });
                 }
             }
         }

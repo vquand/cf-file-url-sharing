@@ -3,7 +3,7 @@ import { checkSecurityDns } from "../lib/dns";
 import { isItemExpired } from "../lib/expire";
 import { htmlResponse, logError } from "../lib/headers";
 import { isValidId } from "../lib/id";
-import { fetchUrlScanResult, fetchUrlScanScreenshot } from "../lib/scanner";
+import { MAX_PENDING_SCAN_AGE_MS, fetchUrlScanResult, fetchUrlScanScreenshot } from "../lib/scanner";
 import { renderGonePage } from "../pages/gone";
 import { renderLoadingPage } from "../pages/loading";
 import { renderNotFoundPage } from "../pages/notfound";
@@ -79,8 +79,13 @@ publicRoutes.get("/api/resolve/:id", async (c) => {
     });
   }
 
-  if (row.scan_status === "pending" && row.scan_uuid) {
-    const liveScan = await fetchUrlScanResult(c.env, row.scan_uuid);
+  // Only young scans are checked live; older ones are left to the cron timeout.
+  if (
+    row.scan_status === "pending" &&
+    row.scan_uuid &&
+    Date.now() - row.created_at < MAX_PENDING_SCAN_AGE_MS
+  ) {
+    const liveScan = await fetchUrlScanResult(c.env, row.scan_uuid, 2000);
     if (liveScan.state === "done") {
       c.executionCtx.waitUntil(
         c.env.DB.prepare(
