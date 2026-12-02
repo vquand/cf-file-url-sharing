@@ -21,10 +21,14 @@ jobs:
       run:
         working-directory: worker
     steps:
-      - uses: actions/checkout@v4
-        with:
-          # Repo uses SHA-256 object ids; checkout cannot fetch those by sha, so fetch by branch name.
-          ref: ${{ github.head_ref || github.ref_name }}
+      # actions/checkout only supports SHA-1 repos; this repo uses SHA-256 object ids.
+      - name: Checkout (sha256 repo)
+        working-directory: ${{ github.workspace }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.head_ref || github.ref_name }}"
+          git checkout --quiet FETCH_HEAD
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -45,10 +49,14 @@ jobs:
       API_TOKEN: ci-test-token
       BASE_URL: http://localhost:8787
     steps:
-      - uses: actions/checkout@v4
-        with:
-          # Repo uses SHA-256 object ids; checkout cannot fetch those by sha, so fetch by branch name.
-          ref: ${{ github.head_ref || github.ref_name }}
+      # actions/checkout only supports SHA-1 repos; this repo uses SHA-256 object ids.
+      - name: Checkout (sha256 repo)
+        working-directory: ${{ github.workspace }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.head_ref || github.ref_name }}"
+          git checkout --quiet FETCH_HEAD
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -81,10 +89,14 @@ jobs:
     name: Client (Rust build + clippy + tests)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          # Repo uses SHA-256 object ids; checkout cannot fetch those by sha, so fetch by branch name.
-          ref: ${{ github.head_ref || github.ref_name }}
+      # actions/checkout only supports SHA-1 repos; this repo uses SHA-256 object ids.
+      - name: Checkout (sha256 repo)
+        working-directory: ${{ github.workspace }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.head_ref || github.ref_name }}"
+          git checkout --quiet FETCH_HEAD
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
