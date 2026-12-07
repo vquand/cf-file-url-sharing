@@ -435,7 +435,7 @@ impl SharedTab {
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
                     .text_color(p.accent)
-                    .child("URL")
+                    .child(if item.kind == ItemKind::Text { "TXT" } else { "URL" })
                     .into_any_element()
             }
         };
@@ -444,6 +444,14 @@ impl SharedTab {
             item.filename
                 .clone()
                 .unwrap_or_else(|| "Shared video".to_string())
+        } else if item.kind == ItemKind::Text {
+            // One-line preview: newlines would break the row layout.
+            item.text_preview
+                .as_deref()
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
         } else {
             item.target_url.clone().unwrap_or_default()
         };
@@ -454,7 +462,7 @@ impl SharedTab {
         }
         meta_parts.push(format!("{} views", item.views));
 
-        let scan_badge = if !is_video {
+        let scan_badge = if item.kind == ItemKind::Url {
             match item.scan_status {
                 Some(ScanStatus::Clean) => Some(("CLEAN", p.success)),
                 Some(ScanStatus::Suspicious) => Some(("SUSPICIOUS", p.warn)),

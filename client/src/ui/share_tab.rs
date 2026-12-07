@@ -5,8 +5,9 @@ use crate::media::{
     probe_video,
 };
 use crate::qr::{
-    copy_qr_with_notice, encode_qr_png, jpeg_to_gpui_image, png_to_gpui_image, save_qr_png_dialog,
+    copy_qr_with_notice, encode_qr_png_themed, jpeg_to_gpui_image, png_to_gpui_image, save_qr_png_dialog,
 };
+use crate::qr_theme::{QrTheme, THEMES};
 use crate::runtime::{format_bytes, format_duration, open_external_url, spawn_tokio};
 use crate::state::{SharedState, ttl_hours_for_index};
 use crate::ui::theme::{Palette, card_box, pill_badge};
@@ -16,11 +17,13 @@ use crate::upload::{
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
+use gpui_kit::component::{IconName, WindowExt as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -35,6 +38,8 @@ pub enum ShareSuccessKind {
     ShortLink,
     Video,
     OriginalQr,
+    TextLink,
+    TextQr,
 }
 
 #[derive(Clone)]
@@ -83,10 +88,11 @@ impl EventEmitter<AppNotify> for ShareTab {}
 
 pub struct ShareTab {
     shared: Entity<SharedState>,
-    input: Entity<InputState>,
+    input: Entity<TextareaState>,
     ttl_select: Entity<SelectState<SearchableVec<SharedString>>>,
     selected_ttl_idx: usize,
     staged_url: Option<String>,
+    staged_text: Option<String>,
     staged_video: Option<StagedVideoInfo>,
     stage_error: Option<String>,
     busy_label: Option<String>,
@@ -104,8 +110,10 @@ impl ShareTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Drop a video file here, or paste a URL / file path (Ctrl+V)…")
+            TextareaState::new(window, cx)
+                .placeholder("Drop a video, or paste a URL / file path / any text (Ctrl+V)…")
+                .auto_grow(1, 8)
+                .submit_on_enter(true)
         });
 
         let ttl_items = SearchableVec::new(vec![
@@ -127,12 +135,13 @@ impl ShareTab {
                         this.stage_from_text(&val, window, cx);
                     }
                 }
-                InputEvent::PressEnter { .. } => {
-                    if this.active_upload.is_some() || this.busy_label.is_some() {
+                InputEvent::PressEnter { shift, .. } => {
+                    // Shift+Enter inserted a newline; plain Enter submits.
+                    if *shift || this.active_upload.is_some() || this.busy_label.is_some() {
                         return;
                     }
-                    if this.staged_url.is_some() {
-                        this.shorten_staged_url(cx);
+                    if this.staged_url.is_some() || this.staged_text.is_some() {
+                        this.shorten_staged(cx);
                     } else if this.staged_video.is_some() {
                         this.start_video_upload(false, cx);
                     }
@@ -165,6 +174,7 @@ impl ShareTab {
             ttl_select,
             selected_ttl_idx: 2,
             staged_url: None,
+            staged_text: None,
             staged_video: None,
             stage_error: None,
             busy_label: None,
@@ -207,6 +217,7 @@ impl ShareTab {
             cleanup_temp_file(v.thumb_path.as_ref());
         }
         self.staged_url = None;
+        self.staged_text = None;
         self.stage_error = None;
         cx.notify();
     }
@@ -219,7 +230,16 @@ impl ShareTab {
                 if let Some(v) = self.staged_video.take() {
                     cleanup_temp_file(v.thumb_path.as_ref());
                 }
+                self.staged_text = None;
                 self.staged_url = Some(url);
+                cx.notify();
+            }
+            Ok(StagedInput::Text(text)) => {
+                if let Some(v) = self.staged_video.take() {
+                    cleanup_temp_file(v.thumb_path.as_ref());
+                }
+                self.staged_url = None;
+                self.staged_text = Some(text);
                 cx.notify();
             }
             Ok(StagedInput::Video(path)) => {
@@ -230,6 +250,7 @@ impl ShareTab {
                     cleanup_temp_file(v.thumb_path.as_ref());
                 }
                 self.staged_url = None;
+                self.staged_text = None;
                 self.stage_error = Some(err);
                 cx.notify();
             }
@@ -245,9 +266,8 @@ impl ShareTab {
                 self.input.update(cx, |s, cx| s.set_value(disp, window, cx));
                 self.stage_video_path(path, cx);
             }
-            Ok(StagedInput::Url(url)) => {
-                self.staged_url = Some(url);
-                cx.notify();
+            Ok(StagedInput::Url(_) | StagedInput::Text(_)) => {
+                unreachable!("classify_paths only yields videos")
             }
             Err(err) => {
                 self.stage_error = Some(err);
@@ -261,6 +281,7 @@ impl ShareTab {
             cleanup_temp_file(v.thumb_path.as_ref());
         }
         self.staged_url = None;
+        self.staged_text = None;
 
         let filename = path
             .file_name()
@@ -322,12 +343,47 @@ impl ShareTab {
         .detach();
     }
 
+    fn qr_theme(&self, cx: &App) -> &'static QrTheme {
+        let name = &self.shared.read(cx).config.qr_theme;
+        THEMES.iter().find(|t| t.name == name).unwrap_or(&THEMES[1])
+    }
+
+    /// Remember the theme and redraw the QR on screen with it.
+    fn set_qr_theme(&mut self, theme: &'static QrTheme, cx: &mut Context<Self>) {
+        let saved = self.shared.update(cx, |s, _| {
+            s.config.qr_theme = theme.name.into();
+            s.config.save()
+        });
+        if let Some(rc) = self.result_card.as_mut() {
+            match encode_qr_png_themed(&rc.url, theme) {
+                Ok(png) => {
+                    rc.qr_img = png_to_gpui_image(png.clone());
+                    rc.qr_png = png;
+                    rc.notice = Some(match saved {
+                        Ok(()) => format!("{} theme", theme.name),
+                        Err(e) => format!("{} theme (not saved: {e})", theme.name),
+                    });
+                }
+                Err(e) => rc.notice = Some(format!("QR failed: {e}")),
+            }
+        }
+        cx.notify();
+    }
+
     fn current_ttl_hours(&self) -> u32 {
         ttl_hours_for_index(self.selected_ttl_idx)
     }
 
-    fn shorten_staged_url(&mut self, cx: &mut Context<Self>) {
-        let Some(url) = self.staged_url.clone() else {
+    /// Staged URL or text payload; `true` when it is text.
+    fn staged_payload(&self) -> Option<(String, bool)> {
+        self.staged_url
+            .clone()
+            .map(|u| (u, false))
+            .or_else(|| self.staged_text.clone().map(|t| (t, true)))
+    }
+
+    fn shorten_staged(&mut self, cx: &mut Context<Self>) {
+        let Some((payload, is_text)) = self.staged_payload() else {
             return;
         };
         let api = match self.shared.read(cx).api_client() {
@@ -340,13 +396,18 @@ impl ShareTab {
         };
 
         let ttl = self.current_ttl_hours();
-        self.busy_label = Some("Shortening URL…".into());
+        self.busy_label = Some(if is_text { "Creating text link…" } else { "Shortening URL…" }.into());
         self.stage_error = None;
         cx.notify();
 
+        let theme = self.qr_theme(cx);
         let rx = spawn_tokio(async move {
-            let created = api.create_link(&url, ttl).await?;
-            let qr_png = encode_qr_png(&created.short_url)?;
+            let created = if is_text {
+                api.create_text(&payload, ttl).await?
+            } else {
+                api.create_link(&payload, ttl).await?
+            };
+            let qr_png = encode_qr_png_themed(&created.short_url, theme)?;
             Ok::<_, anyhow::Error>((created, qr_png))
         });
 
@@ -357,15 +418,19 @@ impl ShareTab {
                     match res {
                         Ok((created, qr_png)) => {
                             cx.write_to_clipboard(ClipboardItem::new_string(created.short_url.clone()));
-                            send_notification("Short link ready", &created.short_url);
+                            send_notification(
+                                if is_text { "Text link ready" } else { "Short link ready" },
+                                &created.short_url,
+                            );
                             this.result_card = Some(ShareResultCard {
-                                kind: ShareSuccessKind::ShortLink,
+                                kind: if is_text { ShareSuccessKind::TextLink } else { ShareSuccessKind::ShortLink },
                                 url: created.short_url,
                                 qr_img: png_to_gpui_image(qr_png.clone()),
                                 qr_png,
                                 notice: Some("Short URL copied to clipboard".into()),
                             });
                             this.staged_url = None;
+                            this.staged_text = None;
                             cx.emit(AppNotify::ShareSucceeded);
                         }
                         Err(e) => {
@@ -380,17 +445,20 @@ impl ShareTab {
     }
 
     fn generate_original_qr(&mut self, cx: &mut Context<Self>) {
-        let Some(url) = self.staged_url.clone() else {
+        let Some((payload, is_text)) = self.staged_payload() else {
             return;
         };
-        match encode_qr_png(&url) {
+        match encode_qr_png_themed(&payload, self.qr_theme(cx)) {
             Ok(qr_png) => {
                 self.result_card = Some(ShareResultCard {
-                    kind: ShareSuccessKind::OriginalQr,
-                    url,
+                    kind: if is_text { ShareSuccessKind::TextQr } else { ShareSuccessKind::OriginalQr },
+                    url: payload,
                     qr_img: png_to_gpui_image(qr_png.clone()),
                     qr_png,
-                    notice: Some("QR generated locally (original URL)".into()),
+                    notice: Some(
+                        if is_text { "QR generated locally (text inside)" } else { "QR generated locally (original URL)" }
+                            .into(),
+                    ),
                 });
                 self.stage_error = None;
             }
@@ -526,6 +594,7 @@ impl ShareTab {
         });
         cx.notify();
 
+        let theme = self.qr_theme(cx);
         crate::runtime::tokio_handle().spawn(async move {
             let result = async {
                 let mut upload_path = staged.path.clone();
@@ -597,7 +666,7 @@ impl ShareTab {
                     progress_tx: ui_prog_tx,
                 })
                 .await?;
-                let qr_png = encode_qr_png(&completed.short_url)?;
+                let qr_png = encode_qr_png_themed(&completed.short_url, theme)?;
                 Ok::<_, anyhow::Error>((completed, qr_png))
             }
             .await;
@@ -639,6 +708,7 @@ impl ShareTab {
         });
         cx.notify();
 
+        let theme = self.qr_theme(cx);
         crate::runtime::tokio_handle().spawn(async move {
             let res = async {
                 let completed = run_video_upload(UploadParams {
@@ -656,7 +726,7 @@ impl ShareTab {
                     progress_tx: ui_prog_tx,
                 })
                 .await?;
-                let qr_png = encode_qr_png(&completed.short_url)?;
+                let qr_png = encode_qr_png_themed(&completed.short_url, theme)?;
                 Ok::<_, anyhow::Error>((completed, qr_png))
             }
             .await;
@@ -809,7 +879,7 @@ impl ShareTab {
     }
 
     fn render_staging_card(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.staged_url.is_none() && self.staged_video.is_none() {
+        if self.staged_url.is_none() && self.staged_text.is_none() && self.staged_video.is_none() {
             return None;
         }
 
@@ -819,6 +889,56 @@ impl ShareTab {
             .gap_3()
             .child(div().text_sm().text_color(p.muted).child("Expires after"))
             .child(div().w(px(190.)).child(Select::new(&self.ttl_select)));
+
+        if let Some(text) = &self.staged_text {
+            let busy = self.busy_label.is_some();
+            let chars = text.chars().count();
+            return Some(
+                card_box(p)
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(pill_badge("TEXT READY", p.accent))
+                            .child(ttl_bar),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(format!("{chars} characters · {} bytes UTF-8", text.len())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                Button::new("btn-text-link")
+                                    .primary()
+                                    .label(self.busy_label.clone().unwrap_or_else(|| "Create text link".into()))
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.shorten_staged(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("btn-text-qr")
+                                    .outline()
+                                    .label("Offline QR of text")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.generate_original_qr(cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
 
         if let Some(url) = &self.staged_url {
             let busy = self.busy_label.is_some();
@@ -858,7 +978,7 @@ impl ShareTab {
                                     .label(self.busy_label.clone().unwrap_or_else(|| "Shorten URL".into()))
                                     .disabled(busy)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.shorten_staged_url(cx);
+                                        this.shorten_staged(cx);
                                     })),
                             )
                             .child(
@@ -1174,13 +1294,73 @@ impl ShareTab {
         Some(box_el.into_any_element())
     }
 
+    /// Enlarged result QR in a window-level dialog (Esc or click outside closes it).
+    fn open_qr_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let Some(card) = this.upgrade().and_then(|t| t.read(cx).result_card.clone()) else {
+                return dialog;
+            };
+            let side = (window.viewport_size().height - px(220.)).clamp(px(240.), px(600.));
+            let (png_copy, png_save) = (card.qr_png.clone(), card.qr_png.clone());
+            let (this_copy, this_save) = (this.clone(), this.clone());
+            let set_notice = |this: &WeakEntity<ShareTab>, notice: String, cx: &mut App| {
+                let _ = this.update(cx, |t, cx| {
+                    if let Some(rc) = t.result_card.as_mut() {
+                        rc.notice = Some(notice);
+                    }
+                    cx.notify();
+                });
+            };
+            dialog
+                .w(side + px(64.))
+                .overlay_closable(true)
+                .child(
+                    v_flex()
+                        .items_center()
+                        .gap_3()
+                        .child(div().p_3().bg(rgb(0xffffff)).rounded_lg().child(img(card.qr_img.clone()).size(side)))
+                        .when_some(card.notice.clone(), |this, n| {
+                            this.child(div().text_xs().text_color(cx.theme().muted_foreground).child(n))
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(Button::new("zoom-copy").primary().label("Copy image").on_click(
+                                    move |_, _, cx| {
+                                        let notice = copy_qr_with_notice(&png_copy, cx);
+                                        set_notice(&this_copy, notice.into(), cx);
+                                    },
+                                ))
+                                .child(Button::new("zoom-save").outline().label("Save PNG").on_click(
+                                    move |_, _, cx| {
+                                        save_qr_png_dialog(png_save.clone(), "cfshare-qr.png", cx);
+                                        set_notice(&this_save, "Choose destination to save PNG…".into(), cx);
+                                    },
+                                ))
+                                .child(
+                                    Button::new("zoom-close")
+                                        .ghost()
+                                        .label("Close (Esc)")
+                                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                                ),
+                        ),
+                )
+        });
+    }
+
     fn render_result_card(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = self.result_card.as_ref()?;
         let badge = match &card.kind {
             ShareSuccessKind::ShortLink => pill_badge("SHORT LINK READY", p.success),
             ShareSuccessKind::Video => pill_badge("VIDEO READY", p.success),
             ShareSuccessKind::OriginalQr => pill_badge("OFFLINE QR", p.accent),
+            ShareSuccessKind::TextLink => pill_badge("TEXT LINK READY", p.success),
+            ShareSuccessKind::TextQr => pill_badge("OFFLINE TEXT QR", p.accent),
         };
+        let is_text_qr = matches!(card.kind, ShareSuccessKind::TextQr);
+        let current_theme = self.qr_theme(cx).name;
         let url_copy = card.url.clone();
         let url_open = card.url.clone();
         let qr_copy = card.qr_png.clone();
@@ -1194,9 +1374,16 @@ impl ShareTab {
                 .gap_5()
                 .child(
                     div()
+                        .id("qr-thumb")
                         .p_2()
                         .bg(rgb(0xffffff))
                         .rounded_md()
+                        .border_2()
+                        .border_color(transparent_black())
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(p.accent))
+                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Click to enlarge").build(window, cx))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_qr_zoom(window, cx)))
                         .child(img(card.qr_img.clone()).w(px(164.)).h(px(164.))),
                 )
                 .child(
@@ -1223,7 +1410,9 @@ impl ShareTab {
                                 .border_1()
                                 .border_color(p.border)
                                 .text_sm()
-                                .font_family(cx.theme().mono_font_family.clone())
+                                .max_h(px(140.))
+                                .overflow_hidden()
+                                .when(!is_text_qr, |d| d.font_family(cx.theme().mono_font_family.clone()))
                                 .child(card.url.clone()),
                         )
                         .child(
@@ -1234,11 +1423,11 @@ impl ShareTab {
                                 .child(
                                     Button::new("res-copy-url")
                                         .primary()
-                                        .label("Copy URL")
+                                        .label(if is_text_qr { "Copy text" } else { "Copy URL" })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(url_copy.clone()));
                                             if let Some(rc) = this.result_card.as_mut() {
-                                                rc.notice = Some("Copied URL".into());
+                                                rc.notice = Some(if is_text_qr { "Copied text" } else { "Copied URL" }.into());
                                             }
                                             cx.notify();
                                         })),
@@ -1267,12 +1456,28 @@ impl ShareTab {
                                             cx.notify();
                                         })),
                                 )
-                                .child(
-                                    Button::new("res-open")
-                                        .ghost()
-                                        .label("Open")
-                                        .on_click(move |_, _, _| open_external_url(&url_open)),
-                                ),
+                                .when(!is_text_qr, |row| {
+                                    row.child(
+                                        Button::new("res-open")
+                                            .ghost()
+                                            .label("Open")
+                                            .on_click(move |_, _, _| open_external_url(&url_open)),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1()
+                                .child(div().text_xs().text_color(p.muted).mr_1().child("QR theme"))
+                                .children(THEMES.iter().enumerate().map(|(i, theme)| {
+                                    let btn = Button::new(("qr-theme", i)).xsmall().label(theme.name).on_click(
+                                        cx.listener(move |this, _, _, cx| this.set_qr_theme(theme, cx)),
+                                    );
+                                    if theme.name == current_theme { btn.primary() } else { btn.ghost() }
+                                })),
                         ),
                 )
                 .into_any_element(),
@@ -1283,7 +1488,6 @@ impl ShareTab {
 impl Render for ShareTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::from_cx(cx);
-
         div()
             .id("share-tab-scroll")
             .size_full()
@@ -1321,29 +1525,45 @@ impl Render for ShareTab {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .justify_between()
+                                    .gap_3()
                                     .child(
                                         div()
                                             .flex()
-                                            .flex_col()
-                                            .gap_0p5()
+                                            .flex_1()
+                                            .items_center()
+                                            .gap_1()
+                                            .min_w_0()
                                             .child(
                                                 div()
                                                     .text_base()
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .child("Drop a video or paste a URL / file path"),
+                                                    .child("Drop a video, or paste a URL / file path / text"),
                                             )
                                             .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(p.muted)
-                                                    .child("Accepted videos: mp4, mov, webm, mkv, m4v · Drag links won't cross Wayland, use Ctrl+V"),
+                                                Popover::new("share-help")
+                                                    .trigger(Button::new("btn-share-help").ghost().xsmall().icon(IconName::Info))
+                                                    .content(|_, _, cx| {
+                                                        let muted = cx.theme().muted_foreground;
+                                                        v_flex()
+                                                            .gap_1()
+                                                            .max_w(px(340.))
+                                                            .text_sm()
+                                                            .child("Videos: mp4, mov, webm, mkv, m4v.")
+                                                            .child("Any other text (CJK too) shares as a note.")
+                                                            .child("Enter shares, Shift+Enter adds a new line.")
+                                                            .child(div().text_color(muted).child(
+                                                                "Dragging links won't cross Wayland: use Ctrl+V.",
+                                                            ))
+                                                    }),
                                             ),
                                     )
                                     .child(
                                         div()
                                             .flex()
+                                            .flex_none()
                                             .gap_2()
                                             .child(
                                                 Button::new("btn-paste")
@@ -1373,7 +1593,7 @@ impl Render for ShareTab {
                                             ),
                                     ),
                             )
-                            .child(Input::new(&self.input)),
+                            .child(Textarea::new(&self.input)),
                     )
                     .when_some(self.stage_error.clone(), |this, err| {
                         this.child(

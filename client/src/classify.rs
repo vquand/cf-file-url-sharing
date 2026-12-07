@@ -8,6 +8,7 @@ pub const ALLOWED_VIDEO_EXTS: &[&str] = &["mp4", "mov", "webm", "mkv", "m4v"];
 pub enum StagedInput {
     Url(String),
     Video(PathBuf),
+    Text(String),
 }
 
 pub fn mime_for_path(path: &Path) -> &'static str {
@@ -40,19 +41,23 @@ pub fn classify_paths(paths: &[PathBuf]) -> Result<StagedInput, String> {
     validate_video_path(first)
 }
 
+/// One line that is an http(s) URL or a video path/file:// URI stages that;
+/// anything else (multi-line, CJK, prose, other schemes) stages as plain text.
 pub fn classify_input(raw: &str) -> Result<StagedInput, String> {
-    let line = raw
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with('#'))
-        .ok_or_else(|| "Paste a URL or drop/enter a video path.".to_string())?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Paste a URL, some text, or drop/enter a video path.".to_string());
+    }
+    if trimmed.contains('\n') {
+        return Ok(StagedInput::Text(trimmed.to_string()));
+    }
 
     // Strip optional surrounding quotes from pasted paths
-    let unquoted = line
+    let unquoted = trimmed
         .strip_prefix('"')
         .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| line.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-        .unwrap_or(line);
+        .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(trimmed);
 
     if let Ok(parsed) = Url::parse(unquoted) {
         match parsed.scheme() {
@@ -66,9 +71,8 @@ pub fn classify_input(raw: &str) -> Result<StagedInput, String> {
                 let decoded = percent_decode_str(parsed.path()).decode_utf8_lossy();
                 return validate_video_path(Path::new(decoded.as_ref()));
             }
-            other => {
-                return Err(format!("Unsupported URL scheme '{other}:'. Only http(s):// and file:// are supported."));
-            }
+            // "Note: buy milk" also parses as a URL with scheme "note".
+            _ => return Ok(StagedInput::Text(trimmed.to_string())),
         }
     }
 
@@ -78,7 +82,7 @@ pub fn classify_input(raw: &str) -> Result<StagedInput, String> {
     } else if unquoted.starts_with('/') {
         PathBuf::from(unquoted)
     } else {
-        return Err("Enter an http(s):// URL or an absolute / ~/ video file path.".to_string());
+        return Ok(StagedInput::Text(trimmed.to_string()));
     };
 
     validate_video_path(&expanded)
@@ -109,16 +113,28 @@ mod tests {
             Ok(StagedInput::Url("https://example.org/watch?v=1".into()))
         );
         assert_eq!(
-            classify_input("# comment\n\nhttp://localhost:8787/abc\nsecond"),
+            classify_input("\n  http://localhost:8787/abc  \n"),
             Ok(StagedInput::Url("http://localhost:8787/abc".into()))
         );
     }
 
     #[test]
-    fn rejects_dangerous_schemes_and_invalid_text() {
-        assert!(classify_input("javascript:alert(1)").is_err());
-        assert!(classify_input("data:text/html,hi").is_err());
-        assert!(classify_input("just some text").is_err());
+    fn non_url_input_becomes_text_never_a_link() {
+        for raw in [
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "just some text",
+            "Note: buy milk",
+            "你好，世界",
+            "こんにちは",
+            "안녕하세요",
+            "https://example.org\nsecond line",
+        ] {
+            assert_eq!(classify_input(raw), Ok(StagedInput::Text(raw.into())), "{raw}");
+        }
+        assert_eq!(classify_input("  中文\n日本語\n한국어  "), Ok(StagedInput::Text("中文\n日本語\n한국어".into())));
+        assert!(classify_input("   ").is_err());
+        assert!(classify_input("/no/such/video.mp4").is_err());
     }
 
     #[test]

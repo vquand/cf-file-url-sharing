@@ -5,6 +5,7 @@ Personal temporary URL shortener and video sharing tool backed by **Cloudflare W
 ## Features
 
 - **Same-length links for everything:** Every shared URL and video uses an 8-character random base62 ID (`https://s.<subdomain>.workers.dev/Ab3dE9xQ`). Original video filenames never appear in URLs, R2 keys, or the public player page.
+- **Text snippets:** Paste any text (multi-line, Chinese/Japanese/Korean, emoji) to get a short link to a plain read-only page with a copy button, or an offline QR that holds the text itself (UTF-8 ECI, up to about 2300 bytes, about 770 CJK characters).
 - **Configurable expiry:** `2h`, `12h`, `24h` (default), or `48h`. Expired links and videos return cute self-contained **Nimbus** 410/404 pages. A 15-minute cron cleans expired R2 objects and tombstones rows (purging tombstones after 30 days).
 - **Malicious URL protection + standalone scanner:**
   - Shortened links render a tiny animated loading page and check both an async **Cloudflare URL Scanner v2** verdict and a live **1.1.1.1 Security DNS** (`security.cloudflare-dns.com`) lookup before redirecting.

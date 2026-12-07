@@ -8,6 +8,9 @@ import type { ItemRow, OwnerItemDto, ScanReport } from "../types";
 
 export const linksRoutes = new Hono<{ Bindings: Env }>();
 
+export const MAX_TEXT_BYTES = 100_000;
+const TEXT_PREVIEW_CHARS = 120;
+
 function parseReport(raw: string | null): ScanReport | null {
   if (!raw) return null;
   try {
@@ -37,6 +40,8 @@ export function toOwnerDto(row: ItemRow): OwnerItemDto {
     scan_status: row.scan_status,
     scan_report: parseReport(row.scan_report),
     scanned_at: row.scanned_at,
+    // Slice by code point so CJK / emoji are never cut mid-character.
+    text_preview: row.text_body === null ? null : Array.from(row.text_body).slice(0, TEXT_PREVIEW_CHARS).join(""),
   };
 }
 
@@ -101,6 +106,45 @@ linksRoutes.post("/links", async (c) => {
 
   c.executionCtx.waitUntil(submitAndSaveItemScan(c.env, id, targetUrl));
   logInfo("link_created", { id, ttl_hours: ttlHours });
+  const shortUrl = new URL(`/${id}`, c.req.url).toString();
+  return c.json({ id, short_url: shortUrl, expires_at: expiresAt }, 201);
+});
+
+linksRoutes.post("/texts", async (c) => {
+  let body: { text?: unknown; ttl_hours?: unknown };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  const text = typeof body.text === "string" ? body.text : "";
+  if (!text.trim()) {
+    return c.json({ error: "Non-empty text required" }, 400);
+  }
+  // Limit by UTF-8 bytes: CJK characters take 3 bytes each.
+  const byteLen = new TextEncoder().encode(text).length;
+  if (byteLen > MAX_TEXT_BYTES) {
+    return c.json({ error: `Text must be at most ${MAX_TEXT_BYTES} bytes (UTF-8)` }, 413);
+  }
+
+  const ttlHours = parseTtlHours(body.ttl_hours);
+  if (ttlHours === null) {
+    return c.json({ error: "ttl_hours must be 2, 12, 24, or 48" }, 400);
+  }
+
+  const now = Date.now();
+  const expiresAt = now + ttlHoursToMs(ttlHours);
+  const id = await insertWithUniqueId(async (candidate) => {
+    await c.env.DB.prepare(
+      `INSERT INTO items (id, kind, status, ttl_hours, text_body, size, created_at, expires_at)
+       VALUES (?, 'text', 'active', ?, ?, ?, ?, ?)`,
+    )
+      .bind(candidate, ttlHours, text, byteLen, now, expiresAt)
+      .run();
+  });
+
+  logInfo("text_created", { id, ttl_hours: ttlHours });
   const shortUrl = new URL(`/${id}`, c.req.url).toString();
   return c.json({ id, short_url: shortUrl, expires_at: expiresAt }, 201);
 });

@@ -34,6 +34,8 @@ pub struct AppConfig {
     pub plan_override: PlanOverride,
     pub max_upload_bytes: u64,
     pub parallel_parts: usize,
+    /// Name of the QR theme in `qr_theme::THEMES`.
+    pub qr_theme: String,
 }
 
 impl Default for AppConfig {
@@ -44,6 +46,7 @@ impl Default for AppConfig {
             plan_override: PlanOverride::Auto,
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
             parallel_parts: 4,
+            qr_theme: "Rocket".into(),
         }
     }
 }

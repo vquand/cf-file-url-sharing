@@ -24,6 +24,7 @@ pub struct CreateLinkResponse {
 pub enum ItemKind {
     Url,
     Video,
+    Text,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -83,6 +84,8 @@ pub struct ItemDto {
     pub scan_status: Option<ScanStatus>,
     pub scan_report: Option<ScanReport>,
     pub scanned_at: Option<i64>,
+    #[serde(default)]
+    pub text_preview: Option<String>,
 }
 
 #[allow(dead_code)]
@@ -259,6 +262,18 @@ impl ApiClient {
             .post(format!("{}/api/links", self.base_url))
             .bearer_auth(&self.token)
             .json(&serde_json::json!({ "url": url, "ttl_hours": ttl_hours }))
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await?;
+        Self::check_json(res).await
+    }
+
+    pub async fn create_text(&self, text: &str, ttl_hours: u32) -> Result<CreateLinkResponse> {
+        let res = self
+            .http
+            .post(format!("{}/api/texts", self.base_url))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({ "text": text, "ttl_hours": ttl_hours }))
             .timeout(Duration::from_secs(20))
             .send()
             .await?;

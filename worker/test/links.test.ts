@@ -200,4 +200,45 @@ describe("M1 Worker core", () => {
     await worker.scheduled(ctrl, env, ctx);
     await waitOnExecutionContext(ctx);
   });
+
+  it("shares CJK text with escaping, preview, size limit and tombstone", async () => {
+    const text = "你好，世界\nこんにちは 世界\n안녕하세요 세계 <b>&</b> 😀";
+    const res = await SELF.fetch("http://example.com/api/texts", {
+      method: "POST",
+      headers: { ...AUTH, "Content-Type": "application/json" },
+      body: JSON.stringify({ text, ttl_hours: 2 }),
+    });
+    expect(res.status).toBe(201);
+    const { id, short_url } = (await res.json()) as { id: string; short_url: string };
+    expect(isValidId(id)).toBe(true);
+
+    const page = await SELF.fetch(short_url);
+    expect(page.status).toBe(200);
+    expect(page.headers.get("Content-Type")).toContain("charset=utf-8");
+    const html = await page.text();
+    expect(html).toContain("你好，世界\nこんにちは 世界\n안녕하세요 세계 &lt;b&gt;&amp;&lt;/b&gt; 😀");
+    expect(html).not.toContain("<b>&</b>");
+
+    const list = await SELF.fetch("http://example.com/api/items", { headers: AUTH });
+    const items = ((await list.json()) as { items: { id: string; kind: string; text_preview: string }[] }).items;
+    expect(items.find((it) => it.id === id)).toMatchObject({ kind: "text", text_preview: text });
+
+    for (const [bad, status] of [
+      ["   ", 400],
+      ["字".repeat(33_334), 413], // 100_002 UTF-8 bytes
+    ] as const) {
+      const r = await SELF.fetch("http://example.com/api/texts", {
+        method: "POST",
+        headers: { ...AUTH, "Content-Type": "application/json" },
+        body: JSON.stringify({ text: bad }),
+      });
+      expect(r.status).toBe(status);
+    }
+
+    const del = await SELF.fetch(`http://example.com/api/items/${id}`, { method: "DELETE", headers: AUTH });
+    expect(del.status).toBe(200);
+    const row = await env.DB.prepare("SELECT text_body FROM items WHERE id = ?").bind(id).first<{ text_body: string | null }>();
+    expect(row?.text_body).toBeNull();
+    expect((await SELF.fetch(short_url)).status).toBe(410);
+  });
 });

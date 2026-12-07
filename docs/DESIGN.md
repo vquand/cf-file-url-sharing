@@ -22,7 +22,7 @@ Personal temporary URL shortener and video sharing service backed by Cloudflare 
 
 ## Data Model (`items` table in D1)
 - `id TEXT PRIMARY KEY` (8-char base62)
-- `kind TEXT CHECK (kind IN ('url','video'))`
+- `kind TEXT CHECK (kind IN ('url','video','text'))` (`text` added in `0002_text_kind.sql`, body in `text_body`, max 100 000 UTF-8 bytes)
 - `status TEXT CHECK (status IN ('uploading','active','expired'))`
 - `ttl_hours INTEGER NOT NULL DEFAULT 24`
 - `target_url`, `filename`, `mime`, `size`, `duration_s`, `has_thumb`, `upload_id`
@@ -32,4 +32,4 @@ Personal temporary URL shortener and video sharing service backed by Cloudflare 
 
 ## Routes Summary
 - Public: `GET /`, `GET /:id`, `GET /api/resolve/:id`, `GET /m/:id`, `GET /t/:id`, `GET /s/:id/shot`
-- Owner (Bearer): `GET /api/health`, `POST /api/links`, `POST /api/scan`, `GET /api/scan/:uuid`, `GET /api/scan/:uuid/shot`, `POST /api/videos`, `PUT /api/videos/:id/parts/:n`, `POST /api/videos/:id/complete`, `DELETE /api/videos/:id/upload`, `PUT /api/videos/:id/thumb`, `GET /api/items`, `DELETE /api/items/:id`, `GET /api/usage`
+- Owner (Bearer): `GET /api/health`, `POST /api/links`, `POST /api/texts`, `POST /api/scan`, `GET /api/scan/:uuid`, `GET /api/scan/:uuid/shot`, `POST /api/videos`, `PUT /api/videos/:id/parts/:n`, `POST /api/videos/:id/complete`, `DELETE /api/videos/:id/upload`, `PUT /api/videos/:id/thumb`, `GET /api/items`, `DELETE /api/items/:id`, `GET /api/usage`
