@@ -151,7 +151,7 @@ async function queryD1Stats(env: Env, now: number): Promise<{
     } else if (r.kind === "video") {
       live.active_videos += Number(r.cnt);
       live.active_video_bytes += Number(r.bytes);
-    } else if (r.kind === "url") {
+    } else if (r.kind === "url" || r.kind === "text") {
       live.active_links += Number(r.cnt);
     }
   }

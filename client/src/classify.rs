@@ -85,6 +85,10 @@ pub fn classify_input(raw: &str) -> Result<StagedInput, String> {
         return Ok(StagedInput::Text(trimmed.to_string()));
     };
 
+    // "/tmp is full" is a note; only an existing path or a video name is treated as a file.
+    if !expanded.exists() && !is_allowed_video_path(&expanded) {
+        return Ok(StagedInput::Text(trimmed.to_string()));
+    }
     validate_video_path(&expanded)
 }
 
@@ -135,6 +139,9 @@ mod tests {
         assert_eq!(classify_input("  中文\n日本語\n한국어  "), Ok(StagedInput::Text("中文\n日本語\n한국어".into())));
         assert!(classify_input("   ").is_err());
         assert!(classify_input("/no/such/video.mp4").is_err());
+        for note in ["/tmp is full", "~/buy milk"] {
+            assert_eq!(classify_input(note), Ok(StagedInput::Text(note.into())), "{note}");
+        }
     }
 
     #[test]
