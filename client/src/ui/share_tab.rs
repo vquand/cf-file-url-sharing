@@ -354,19 +354,39 @@ impl ShareTab {
             s.config.qr_theme = theme.name.into();
             s.config.save()
         });
-        if let Some(rc) = self.result_card.as_mut() {
-            match encode_qr_png_themed(&rc.url, theme) {
-                Ok(png) => {
-                    rc.qr_img = png_to_gpui_image(png.clone());
-                    rc.qr_png = png;
-                    rc.notice = Some(match saved {
-                        Ok(()) => format!("{} theme", theme.name),
-                        Err(e) => format!("{} theme (not saved: {e})", theme.name),
-                    });
+        let Some(url) = self.result_card.as_ref().map(|rc| rc.url.clone()) else {
+            cx.notify();
+            return;
+        };
+        let notice = match saved {
+            Ok(()) => format!("{} theme", theme.name),
+            Err(e) => format!("{} theme (not saved: {e})", theme.name),
+        };
+        // The art solver can take ~0.5 s for long text: keep it off the UI thread.
+        let rx = spawn_tokio({
+            let url = url.clone();
+            async move { encode_qr_png_themed(&url, theme) }
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(res) = rx.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                // Ignore a result for a card or theme that has changed since.
+                if this.qr_theme(cx).name != theme.name {
+                    return;
                 }
-                Err(e) => rc.notice = Some(format!("QR failed: {e}")),
-            }
-        }
+                let Some(rc) = this.result_card.as_mut().filter(|rc| rc.url == url) else { return };
+                match res {
+                    Ok(png) => {
+                        rc.qr_img = png_to_gpui_image(png.clone());
+                        rc.qr_png = png;
+                        rc.notice = Some(notice);
+                    }
+                    Err(e) => rc.notice = Some(format!("QR failed: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -448,25 +468,34 @@ impl ShareTab {
         let Some((payload, is_text)) = self.staged_payload() else {
             return;
         };
-        match encode_qr_png_themed(&payload, self.qr_theme(cx)) {
-            Ok(qr_png) => {
-                self.result_card = Some(ShareResultCard {
-                    kind: if is_text { ShareSuccessKind::TextQr } else { ShareSuccessKind::OriginalQr },
-                    url: payload,
-                    qr_img: png_to_gpui_image(qr_png.clone()),
-                    qr_png,
-                    notice: Some(
-                        if is_text { "QR generated locally (text inside)" } else { "QR generated locally (original URL)" }
-                            .into(),
-                    ),
-                });
-                self.stage_error = None;
-            }
-            Err(e) => {
-                self.stage_error = Some(format!("QR failed: {e}"));
-            }
-        }
-        cx.notify();
+        let theme = self.qr_theme(cx);
+        let rx = spawn_tokio({
+            let payload = payload.clone();
+            async move { encode_qr_png_themed(&payload, theme) }
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(res) = rx.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(qr_png) => {
+                        this.result_card = Some(ShareResultCard {
+                            kind: if is_text { ShareSuccessKind::TextQr } else { ShareSuccessKind::OriginalQr },
+                            url: payload,
+                            qr_img: png_to_gpui_image(qr_png.clone()),
+                            qr_png,
+                            notice: Some(
+                                if is_text { "QR generated locally (text inside)" } else { "QR generated locally (original URL)" }
+                                    .into(),
+                            ),
+                        });
+                        this.stage_error = None;
+                    }
+                    Err(e) => this.stage_error = Some(format!("QR failed: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn scan_only_staged_url(&mut self, cx: &mut Context<Self>) {

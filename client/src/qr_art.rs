@@ -31,7 +31,7 @@ pub struct ArtCode {
 }
 
 /// Data bytes for `content` at `v`, and how many leading bytes are real (text + terminator).
-fn data_bytes(content: &str, v: i16, ec: EcLevel) -> Option<(Vec<u8>, usize)> {
+pub fn data_bytes(content: &str, v: i16, ec: EcLevel) -> Option<(Vec<u8>, usize)> {
     let mut bits = Bits::new(Version::Normal(v));
     if !content.is_ascii() {
         bits.push_eci_designator(ECI_UTF8).ok()?;

@@ -154,6 +154,12 @@ describe("M3 Scanning & Usage", () => {
     )
       .bind(now, now + 3600_000)
       .run();
+    await env.DB.prepare(
+      `INSERT INTO items (id, kind, status, ttl_hours, text_body, created_at, expires_at)
+       VALUES ('TxtLive1', 'text', 'active', 24, 'hi', ?, ?)`,
+    )
+      .bind(now, now + 3600_000)
+      .run();
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -200,7 +206,7 @@ describe("M3 Scanning & Usage", () => {
       plan: string;
       recommended_max_upload_bytes: number;
       analytics_available: boolean;
-      live: { active_videos: number; active_video_bytes: number };
+      live: { active_videos: number; active_video_bytes: number; active_links: number };
       meters: {
         r2_class_a: { used: number; included: number };
         r2_class_b: { used: number; included: number };
@@ -215,6 +221,7 @@ describe("M3 Scanning & Usage", () => {
     expect(u.analytics_available).toBe(true);
     expect(u.live.active_videos).toBe(1);
     expect(u.live.active_video_bytes).toBe(104_857_600);
+    expect(u.live.active_links).toBe(1); // text shares count as links
     expect(u.meters.r2_class_a.used).toBe(200);
     expect(u.meters.r2_class_a.included).toBe(1_000_000);
     expect(u.meters.r2_class_b.used).toBe(5000);

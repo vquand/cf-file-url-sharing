@@ -40,23 +40,23 @@ fn build_qr(content: &str, min_version: i16) -> Result<QrCode> {
         })
 }
 
+fn plain(code: QrCode) -> ArtCode {
+    let w = code.width();
+    ArtCode { width: w, modules: code.to_colors(), paint: vec![None; w * w], art_hit: 1.0, halo_hit: 1.0 }
+}
+
 /// Art themes: smallest version from the theme minimum whose solved pixel art is at
 /// least 95% as drawn with 90% of its empty rings clear (best effort otherwise).
-/// Classic: a plain level-M code.
+/// Classic, or text that fits no art version: a plain level-M code in the theme colors.
 fn plan_qr(content: &str, theme: &QrTheme) -> Result<ArtCode> {
     if theme.art.is_empty() {
-        let code = build_qr(content, theme.min_version)?;
-        let w = code.width();
-        return Ok(ArtCode {
-            width: w,
-            modules: code.to_colors(),
-            paint: vec![None; w * w],
-            art_hit: 1.0,
-            halo_hit: 1.0,
-        });
+        return build_qr(content, theme.min_version).map(plain);
     }
-    let Version::Normal(first) = build_qr(content, theme.min_version)?.version() else {
-        unreachable!("only normal QR codes are built")
+    // Start where the solver's own encoding (byte mode) fits: the plain encoder may pick a
+    // denser numeric/alphanumeric mode and a smaller version than the solver can use.
+    let Some(first) = (theme.min_version.clamp(1, 40)..=40).find(|&v| qr_art::data_bytes(content, v, EcLevel::M).is_some())
+    else {
+        return build_qr(content, theme.min_version).map(plain);
     };
     let mut best: Option<ArtCode> = None;
     for v in first..=(first + 4).min(40) {
@@ -70,7 +70,7 @@ fn plan_qr(content: &str, theme: &QrTheme) -> Result<ArtCode> {
             break;
         }
     }
-    best.ok_or_else(|| anyhow::anyhow!("encoding QR code"))
+    best.map_or_else(|| build_qr(content, theme.min_version).map(plain), Ok)
 }
 
 /// Plain black-on-white QR.
@@ -196,6 +196,7 @@ mod tests {
             "line one\nline two".to_string(),
             "a".repeat(1200),
             "a".repeat(1500),
+            "A".repeat(800), // alphanumeric: the plain encoder fits it in a smaller version
         ];
         for theme in THEMES {
             for text in &payloads {
