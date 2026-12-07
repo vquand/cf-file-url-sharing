@@ -483,7 +483,9 @@ impl ShareTab {
             let res = rx.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy_label = None;
-                let Ok(res) = res else {
+                // Cleared or edited while drawing: keep the card that is on screen.
+                let current = this.staged_payload();
+                let Some(res) = res.ok().filter(|_| current.as_ref() == Some(&(payload.clone(), is_text))) else {
                     cx.notify();
                     return;
                 };
@@ -1403,6 +1405,7 @@ impl ShareTab {
         };
         let is_text_qr = matches!(card.kind, ShareSuccessKind::TextQr);
         let current_theme = self.qr_theme(cx).name;
+        let busy = self.busy_label.is_some();
         let url_copy = card.url.clone();
         let url_open = card.url.clone();
         let qr_copy = card.qr_png.clone();
@@ -1515,7 +1518,7 @@ impl ShareTab {
                                 .gap_1()
                                 .child(div().text_xs().text_color(p.muted).mr_1().child("QR theme"))
                                 .children(THEMES.iter().enumerate().map(|(i, theme)| {
-                                    let btn = Button::new(("qr-theme", i)).xsmall().label(theme.name).on_click(
+                                    let btn = Button::new(("qr-theme", i)).xsmall().label(theme.name).disabled(busy).on_click(
                                         cx.listener(move |this, _, _, cx| this.set_qr_theme(theme, cx)),
                                     );
                                     if theme.name == current_theme { btn.primary() } else { btn.ghost() }
