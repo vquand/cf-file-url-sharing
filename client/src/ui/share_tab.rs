@@ -468,14 +468,25 @@ impl ShareTab {
         let Some((payload, is_text)) = self.staged_payload() else {
             return;
         };
+        // Busy blocks Shorten / Create text link / Enter, so a late result can't replace a newer card.
+        if self.busy_label.is_some() {
+            return;
+        }
+        self.busy_label = Some("Drawing QR…".into());
+        cx.notify();
         let theme = self.qr_theme(cx);
         let rx = spawn_tokio({
             let payload = payload.clone();
             async move { encode_qr_png_themed(&payload, theme) }
         });
         cx.spawn(async move |this, cx| {
-            let Ok(res) = rx.await else { return };
+            let res = rx.await;
             let _ = this.update(cx, |this, cx| {
+                this.busy_label = None;
+                let Ok(res) = res else {
+                    cx.notify();
+                    return;
+                };
                 match res {
                     Ok(qr_png) => {
                         this.result_card = Some(ShareResultCard {
@@ -960,6 +971,7 @@ impl ShareTab {
                                 Button::new("btn-text-qr")
                                     .outline()
                                     .label("Offline QR of text")
+                                    .disabled(busy)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.generate_original_qr(cx);
                                     })),
@@ -1014,6 +1026,7 @@ impl ShareTab {
                                 Button::new("btn-qr-orig")
                                     .outline()
                                     .label("QR of original")
+                                    .disabled(busy)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.generate_original_qr(cx);
                                     })),
