@@ -29,7 +29,7 @@ export function renderLayout(opts: {
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}
 body{
-  font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans","Noto Sans CJK SC","Noto Sans CJK JP","Noto Sans CJK KR","PingFang SC","Hiragino Sans","Microsoft YaHei","Yu Gothic","Malgun Gothic",sans-serif;
   background:var(--bg);color:var(--fg);
   display:flex;align-items:center;justify-content:center;padding:20px;line-height:1.5;
 }

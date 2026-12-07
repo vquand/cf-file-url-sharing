@@ -1,4 +1,4 @@
-export type ItemKind = "url" | "video";
+export type ItemKind = "url" | "video" | "text";
 export type ItemStatus = "uploading" | "active" | "expired";
 export type ScanStatus = "pending" | "clean" | "suspicious" | "malicious" | "error";
 
@@ -37,6 +37,7 @@ export interface ItemRow {
   scan_status: ScanStatus | null;
   scan_report: string | null;
   scanned_at: number | null;
+  text_body: string | null;
 }
 
 export interface OwnerItemDto {
@@ -58,4 +59,5 @@ export interface OwnerItemDto {
   scan_status: ScanStatus | null;
   scan_report: ScanReport | null;
   scanned_at: number | null;
+  text_preview: string | null;
 }

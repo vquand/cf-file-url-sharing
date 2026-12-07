@@ -3,6 +3,8 @@ mod classify;
 mod config;
 mod media;
 mod qr;
+mod qr_art;
+mod qr_theme;
 mod runtime;
 mod state;
 mod ui;
@@ -30,10 +32,28 @@ fn instance_socket_path() -> PathBuf {
     base.join("cfshare.sock")
 }
 
+/// One socket message per line: JSON-quote the arg so multi-line text survives.
+fn encode_open_arg(arg: &str) -> String {
+    serde_json::to_string(arg).unwrap_or_default()
+}
+
+/// Accepts the JSON form and, from older senders, a raw single-line arg.
+fn decode_open_arg(raw: &str) -> Option<String> {
+    let arg = if raw.starts_with('"') {
+        serde_json::from_str::<String>(raw).ok()?
+    } else {
+        raw.to_string()
+    };
+    Some(arg).filter(|s| !s.trim().is_empty())
+}
+
+// Text shares are capped at 100 000 bytes by the worker; JSON escaping can grow that a few times.
+const MAX_SOCKET_MSG_BYTES: u64 = 1024 * 1024;
+
 fn try_activate_existing_instance(sock: &PathBuf, arg: Option<&str>) -> bool {
     if let Ok(mut stream) = UnixStream::connect(sock) {
         let msg = match arg {
-            Some(a) => format!("open:{a}\n"),
+            Some(a) => format!("open:{}\n", encode_open_arg(a)),
             None => "activate\n".to_string(),
         };
         let _ = stream.write_all(msg.as_bytes());
@@ -56,7 +76,7 @@ fn start_single_instance_listener(
                     tokio::spawn(async move {
                         let mut line = String::new();
                         // Cap the line so a client streaming without a newline cannot grow memory.
-                        let mut reader = BufReader::new(stream.take(8192));
+                        let mut reader = BufReader::new(stream.take(MAX_SOCKET_MSG_BYTES));
                         let read = tokio::time::timeout(
                             std::time::Duration::from_secs(1),
                             reader.read_line(&mut line),
@@ -64,11 +84,7 @@ fn start_single_instance_listener(
                         .await;
                         // Silent or broken clients must not trigger an activation.
                         let Ok(Ok(_)) = read else { return };
-                        let arg = line
-                            .trim()
-                            .strip_prefix("open:")
-                            .map(|s| s.to_string())
-                            .filter(|s| !s.is_empty());
+                        let arg = line.trim().strip_prefix("open:").and_then(decode_open_arg);
                         let _ = tx.unbounded_send(arg);
                     });
                 }
@@ -146,4 +162,20 @@ fn main() {
     });
 
     let _ = std::fs::remove_file(sock);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_open_arg, encode_open_arg};
+
+    #[test]
+    fn open_arg_round_trips_multiline_cjk_on_one_line() {
+        let arg = "你好\nこんにちは\r\n안녕 \"quoted\" \\ 😀";
+        let wire = encode_open_arg(arg);
+        assert!(!wire.contains('\n'));
+        assert_eq!(decode_open_arg(&wire).as_deref(), Some(arg));
+        assert_eq!(decode_open_arg("https://old.sender/x").as_deref(), Some("https://old.sender/x"));
+        assert_eq!(decode_open_arg("\"  \""), None);
+        assert_eq!(decode_open_arg("\"broken"), None);
+    }
 }

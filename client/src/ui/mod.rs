@@ -4,7 +4,7 @@ pub mod shared_tab;
 pub mod theme;
 
 use crate::state::SharedState;
-use gpui_kit::component::TitleBar;
+use gpui_kit::component::{TitleBar, WindowExt as _};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -109,6 +109,10 @@ impl Render for AppShell {
             .text_color(p.fg)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                if window.has_active_dialog(cx) {
+                    window.close_dialog(cx);
+                    return;
+                }
                 if this.shared_tab.update(cx, |t, cx| t.dismiss_overlay(cx)) {
                     return;
                 }

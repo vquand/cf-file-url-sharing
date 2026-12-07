@@ -8,6 +8,7 @@ import { renderGonePage } from "../pages/gone";
 import { renderLoadingPage } from "../pages/loading";
 import { renderNotFoundPage } from "../pages/notfound";
 import { renderPlayerPage } from "../pages/player";
+import { renderTextPage } from "../pages/text";
 import type { ItemRow, ScanReport } from "../types";
 import { extFromVideoMime } from "./videos";
 
@@ -313,5 +314,8 @@ publicRoutes.get("/:id{[0-9A-Za-z]{8}}", async (c) => {
   }
 
   c.executionCtx.waitUntil(incrementViews(c.env, id));
+  if (row.kind === "text") {
+    return htmlResponse(renderTextPage(row), 200);
+  }
   return htmlResponse(renderPlayerPage(row), 200);
 });

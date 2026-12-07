@@ -52,7 +52,8 @@ export async function tombstoneItem(
          scan_uuid = NULL,
          scan_status = NULL,
          scan_report = NULL,
-         scanned_at = NULL
+         scanned_at = NULL,
+         text_body = NULL
      WHERE id = ?`,
   )
     .bind(now, row.id)
