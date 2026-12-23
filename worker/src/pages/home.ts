@@ -2,12 +2,38 @@ import { TOKEN_KEY } from "./add";
 import { renderLayout } from "./layout";
 import { nimbusSvg } from "./nimbus";
 
+/** A cloud with a plus and rising sparks, like a level-up in a game. */
+const UPGRADE_ICON = `<svg viewBox="0 0 32 32" width="44" height="44" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M9 27a6 6 0 0 1-.8-11.9 8 8 0 0 1 15.4-1.6A6.8 6.8 0 0 1 23 27z" fill="#ff8a3d" stroke="#c2410c" stroke-width="1.6"/>
+<path d="M16 15.5v8M12 19.5h8" stroke="#fff" stroke-width="2.8"/>
+<g class="sparks" stroke="#f5a524" stroke-width="1.8"><path d="M27 3v5M24.5 5.5h5"/><path d="M5 5.5v4M3 7.500h4"/></g>
+</svg>`;
+
+/** A cloud with a key, between two arrows that swap it. */
+const TOKEN_ICON = `<svg viewBox="-8 0 48 32" width="66" height="44" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M9 25a6 6 0 0 1-.8-11.9 8 8 0 0 1 15.4-1.6A6.8 6.8 0 0 1 23 25z" fill="#7c9cff" stroke="#3b5bdb" stroke-width="1.6"/>
+<g stroke="#fff" stroke-width="2"><circle cx="12" cy="18" r="2.7"/><path d="M14.7 18h7M21.7 18v2.6M18.6 18v2"/></g>
+<g style="stroke:var(--accent)" stroke-width="2"><path id="swap" d="M-2.5 23a10 10 0 0 1 0-13M-6.4 10.7-2.5 10v4"/><use href="#swap" transform="rotate(180 16 16.5)"/></g>
+</svg>`;
+
 /** Public shell: the list is private, so the browser loads it with the saved owner token. */
 export function renderHomePage(): string {
   return renderLayout({
     title: "cfshare",
     installable: true,
     extraStyle: `
+body{flex-direction:column}
+main{margin:auto 0}
+footer{display:flex;align-items:center;gap:12px;padding-top:20px}
+footer .btn{padding:6px 14px;background:var(--card)}
+footer #upgrade[hidden]{display:none}
+@media (prefers-reduced-motion:no-preference){.sparks path{animation:rise 1.6s ease-out infinite}.sparks path+path{animation-delay:.5s}}
+@keyframes rise{0%{translate:0 5px;opacity:0}40%{opacity:1}100%{translate:0 -2px;opacity:0}}
+#token-form{display:grid;gap:4px}
+#token-form label{display:grid;gap:6px;font-size:.88rem;color:var(--muted)}
+#token-form input{width:100%;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--fg);font:inherit;font-size:1rem}
+#token-form .btn+.btn{margin-top:6px}
+.btn:disabled{opacity:.6}
 .btn-accent{background:var(--accent);color:#0b1020}
 #add{margin-top:8px}
 #add summary{width:100%;list-style:none}
@@ -55,15 +81,27 @@ dialog .btn{width:100%;margin-top:16px}
     <div id="stats" role="status"></div>
     <form method="dialog"><button class="btn btn-ghost">Close</button></form>
   </dialog>
+  <dialog id="token-dialog" aria-labelledby="token-title">
+    <h2 id="token-title">Change API token</h2>
+    <form id="token-form">
+      <label>New API token (saved on this device)
+        <input id="new-token" type="password" autocomplete="current-password" required></label>
+      <p id="token-note" role="status"></p>
+      <button class="btn btn-accent" id="token-save">Save</button>
+      <button class="btn btn-ghost" id="token-cancel" type="button">Cancel</button>
+    </form>
+  </dialog>
   <template id="trash"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></template>
-</main>`,
+</main>
+<footer><button class="btn btn-ghost" id="upgrade" type="button" title="Upgrade" aria-label="Upgrade" hidden>${UPGRADE_ICON}</button><button class="btn btn-ghost" id="change-token" type="button" title="Change API token" aria-label="Change API token">${TOKEN_ICON}</button></footer>`,
     script: `
 (() => {
   const list = document.getElementById("list");
   const note = document.getElementById("note");
 
-  const token = () => localStorage.getItem(${JSON.stringify(TOKEN_KEY)});
-  const REJECTED = "Your saved API token was rejected. Open the Add page to enter it again.";
+  const KEY = ${JSON.stringify(TOKEN_KEY)};
+  const token = () => localStorage.getItem(KEY);
+  const REJECTED = "Your saved API token was rejected. Tap the key button below to enter it again.";
   const api = (path, init) => fetch("/api" + path, { ...init, headers: { Authorization: "Bearer " + token() } });
 
   function row(item) {
@@ -161,7 +199,7 @@ dialog .btn{width:100%;margin-top:16px}
   }
   async function showUsage() {
     document.getElementById("usage").showModal();
-    if (!token()) return stats.replaceChildren(line("Save your API token on the Add page first."));
+    if (!token()) return stats.replaceChildren(line("Save your API token first, with the key button at the bottom of the page."));
     stats.replaceChildren(line("Loading…"));
     try {
       const res = await api("/usage?refresh=1");
@@ -191,6 +229,43 @@ dialog .btn{width:100%;margin-top:16px}
       stats.replaceChildren(line("Could not load the usage."));
     }
   }
+  // The installed app has no reload button. Pages are never cached, so a reload loads the latest version.
+  const upgrade = document.getElementById("upgrade");
+  upgrade.hidden = !(navigator.standalone || matchMedia("(display-mode: standalone)").matches);
+  upgrade.addEventListener("click", () => location.reload());
+  const dialog = document.getElementById("token-dialog");
+  const newToken = document.getElementById("new-token");
+  const tokenNote = document.getElementById("token-note");
+  document.getElementById("change-token").addEventListener("click", () => {
+    newToken.value = tokenNote.textContent = "";
+    dialog.showModal();
+  });
+  document.getElementById("token-cancel").addEventListener("click", () => dialog.close());
+  document.getElementById("token-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const save = document.getElementById("token-save");
+    const value = newToken.value.trim();
+    save.disabled = true;
+    tokenNote.textContent = "Checking…";
+    try {
+      // The saved token stays until the new one is known to work.
+      const res = await fetch("/api/health", { headers: { Authorization: "Bearer " + value } });
+      if (res.status === 401) {
+        tokenNote.textContent = "Wrong API token";
+        return;
+      }
+      if (!res.ok) throw new Error();
+      localStorage.setItem(KEY, value);
+      newToken.value = "";
+      dialog.close();
+      load();
+    } catch {
+      tokenNote.textContent = "Could not check the token. Try again.";
+    } finally {
+      save.disabled = false;
+    }
+  });
+
   // Hidden gesture: 5 quick taps on the cloud.
   let taps = 0;
   let lastTap = 0;
