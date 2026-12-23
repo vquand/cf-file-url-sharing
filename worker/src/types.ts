@@ -38,6 +38,8 @@ export interface ItemRow {
   scan_report: string | null;
   scanned_at: number | null;
   text_body: string | null;
+  /** 1 for a clipboard entry: public routes must not serve it. */
+  private: number;
 }
 
 export interface OwnerItemDto {

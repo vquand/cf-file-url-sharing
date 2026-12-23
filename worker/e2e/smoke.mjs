@@ -180,6 +180,114 @@ try {
 
   assert.deepEqual(errors, []);
   console.log("browser smoke: ok");
+  // Clipboard: add, copy, hold menu, share a copy, swipe to remove.
+  const ctx = await browser.newContext({
+    viewport: { width: 390, height: 780 },
+    colorScheme: process.env.DARK ? "dark" : "light",
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  const clip = await ctx.newPage();
+  clip.on("pageerror", (e) => errors.push(`clipboard: ${e.message}`));
+  await clip.addInitScript((t) => localStorage.setItem("cfshare_token", t), TOKEN);
+  const shot = async (name) => {
+    if (process.env.SHOT_DIR) await clip.screenshot({ path: `${process.env.SHOT_DIR}/clip-${name}.png` });
+  };
+  await clip.goto(`${BASE}/#clipboard`);
+  const add = async (fill) => {
+    await clip.click("#clip-add");
+    await fill();
+    await clip.waitForFunction(() => !document.querySelector("#clip-dialog").open);
+  };
+  for (const text of ["Buy milk\nand eggs", "https://example.com/clip"]) {
+    await add(async () => { await clip.fill("#clip-text", text); await clip.click("#clip-save"); });
+  }
+  const beach = await clip.evaluate(async () => {
+    const c = Object.assign(document.createElement("canvas"), { width: 300, height: 200 });
+    const g = c.getContext("2d");
+    g.fillStyle = "#4dabf7";
+    g.fillRect(0, 0, 300, 200);
+    return c.toDataURL("image/jpeg").split(",")[1];
+  });
+  await add(() => clip.setInputFiles("#clip-files", [
+    { name: "beach.jpg", mimeType: "image/jpeg", buffer: Buffer.from(beach, "base64") },
+    { name: "report.pdf", mimeType: "application/pdf", buffer: Buffer.alloc(3_000_000, 1) },
+  ]));
+  const card = (text) => clip.locator(".clip", { hasText: text });
+  await clip.waitForSelector(".clip img");
+  assert.equal(await clip.locator(".clip").count(), 4);
+  await shot("list");
+
+  await card("Buy milk").locator(".entry").click();
+  await clip.waitForSelector(".clip.copied");
+  assert.equal(await clip.evaluate(() => navigator.clipboard.readText()), "Buy milk\nand eggs");
+  await shot("copied");
+  await card("beach.jpg").locator(".entry").click();
+  await card("beach.jpg").locator("small", { hasText: "Copied" }).waitFor();
+  assert.deepEqual(await clip.evaluate(async () => (await navigator.clipboard.read())[0].types), ["image/png"]);
+
+  const cdp = await ctx.newCDPSession(clip);
+  const net = (downloadThroughput) => cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput, uploadThroughput: -1 });
+  await cdp.send("Network.enable");
+  await net(1_500_000);
+  const download = clip.waitForEvent("download");
+  await card("report.pdf").locator(".entry").click();
+  await clip.waitForFunction(() => Number(document.querySelector(".filling")?.style.getPropertyValue("--p")) > 0.4);
+  await clip.waitForTimeout(300);
+  await shot("water");
+  assert.equal((await download).suggestedFilename(), "report.pdf");
+  await net(-1);
+
+  // Holding opens the menu and does not copy.
+  const hold = async (text) => {
+    await card(text).locator(".entry").hover();
+    await clip.mouse.down();
+    await clip.waitForSelector("#clip-menu[open]");
+    await clip.mouse.up();
+  };
+  await hold("report.pdf");
+  assert.equal(await clip.locator("#menu-share").isVisible(), false);
+  await clip.evaluate(() => { document.querySelector("#menu-share").hidden = false; });
+  await shot("menu");
+  await clip.click("#menu-link");
+  await clip.waitForSelector("#menu-result:not([hidden])");
+  await shot("shared");
+  const copyUrl = await clip.locator("#menu-url").getAttribute("href");
+  assert.equal((await fetch(copyUrl.replace(/\/([^/]+)$/, "/m/$1"))).headers.get("content-type"), "application/octet-stream");
+  await clip.click("#menu-close");
+
+  await clip.route("**/api/clips/*/file", (r) => r.abort());
+  await clip.reload();
+  await card("report.pdf").locator(".entry").click();
+  await clip.waitForSelector(".clip.failed");
+  await shot("failed");
+  await clip.unroute("**/api/clips/*/file");
+
+  await clip.click("#clip-edit");
+  assert.equal((await clip.locator("#clip-edit").textContent()).trim(), "Done");
+  const drag = async (text, dx) => {
+    const box = await card(text).locator(".entry").boundingBox();
+    await clip.mouse.move(box.x + 200, box.y + 20);
+    await clip.mouse.down();
+    await clip.mouse.move(box.x + 200 + dx, box.y + 20, { steps: 6 });
+    if (dx < -100) await shot("swipe");
+    await clip.mouse.up();
+  };
+  await drag("Buy milk", -40);
+  await clip.waitForTimeout(400);
+  assert.equal(await clip.locator(".clip").count(), 4);
+  const gone = clip.waitForResponse((r) => r.request().method() === "DELETE");
+  await drag("Buy milk", -170);
+  assert.equal((await gone).status(), 200);
+  await clip.click("#clip-edit");
+  await hold("beach.jpg");
+  await clip.click("#menu-remove");
+  await clip.waitForFunction(() => document.querySelectorAll(".clip").length === 2);
+  // The shared copy outlives its clipboard entry and shows in the Share view.
+  await clip.click('#views [data-view="share"]');
+  await clip.locator("#list li", { hasText: "report.pdf" }).waitFor();
+  await shot("share-view");
+  assert.deepEqual(errors, []);
+  await ctx.close();
 } finally {
   await browser.close();
 }

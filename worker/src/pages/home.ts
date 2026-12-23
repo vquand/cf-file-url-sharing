@@ -1,4 +1,6 @@
 import { TOKEN_KEY } from "./add";
+import { CLIPBOARD_BODY, CLIPBOARD_SCRIPT, CLIPBOARD_STYLE } from "./clipboard";
+import { cloudIcon } from "./icons";
 import { renderLayout } from "./layout";
 import { nimbusSvg } from "./nimbus";
 
@@ -24,6 +26,10 @@ export function renderHomePage(): string {
     extraStyle: `
 body{flex-direction:column}
 main{margin:auto 0}
+main[hidden]{display:none}
+#views{position:sticky;top:max(8px,env(safe-area-inset-top));z-index:1;display:grid;grid-template-columns:1fr 1fr;gap:4px;width:100%;max-width:480px;margin-bottom:16px;padding:4px;background:var(--card);border:1px solid var(--border);border-radius:16px}
+#views button{display:flex;align-items:center;justify-content:center;gap:8px;padding:6px 10px;border:0;border-radius:12px;background:none;color:var(--muted);font:inherit;font-weight:600;font-size:.92rem;cursor:pointer}
+#views [aria-pressed=true]{background:var(--bg);color:var(--fg)}
 footer{display:flex;align-items:center;gap:12px;padding-top:20px}
 footer .btn{padding:6px 14px;background:var(--card)}
 footer #upgrade[hidden]{display:none}
@@ -63,8 +69,13 @@ dialog .btn{width:100%;margin-top:16px}
 #list a{
   flex:1;min-width:0;color:var(--fg);font-size:.95rem;overflow-wrap:anywhere;
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
-}`,
-    body: `<main class="card">
+}
+${CLIPBOARD_STYLE}`,
+    body: `<nav id="views" aria-label="View">
+  <button type="button" data-view="share" aria-pressed="true">${cloudIcon("share", "blue", 40)}Share</button>
+  <button type="button" data-view="clipboard" aria-pressed="false">${cloudIcon("clipboard", "pink", 40)}Clipboard</button>
+</nav>
+<main class="card" id="view-share">
   <div id="cloud">${nimbusSvg("loading")}</div>
   <details id="add">
     <summary class="btn btn-accent">Add</summary>
@@ -93,6 +104,7 @@ dialog .btn{width:100%;margin-top:16px}
   </dialog>
   <template id="trash"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></template>
 </main>
+${CLIPBOARD_BODY}
 <footer><button class="btn btn-ghost" id="upgrade" type="button" title="Upgrade" aria-label="Upgrade" hidden>${UPGRADE_ICON}</button><button class="btn btn-ghost" id="change-token" type="button" title="Change API token" aria-label="Change API token">${TOKEN_ICON}</button></footer>`,
     script: `
 (() => {
@@ -258,7 +270,7 @@ dialog .btn{width:100%;margin-top:16px}
       localStorage.setItem(KEY, value);
       newToken.value = "";
       dialog.close();
-      load();
+      reload();
     } catch {
       tokenNote.textContent = "Could not check the token. Try again.";
     } finally {
@@ -279,8 +291,9 @@ dialog .btn{width:100%;margin-top:16px}
     }
   });
 
+${CLIPBOARD_SCRIPT}
   // Also fires when the back button restores this page from memory.
-  addEventListener("pageshow", load);
+  addEventListener("pageshow", () => showView(location.hash === "#clipboard" ? "clipboard" : "share"));
 })();
 `,
   });

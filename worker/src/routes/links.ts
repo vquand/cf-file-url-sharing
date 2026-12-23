@@ -156,7 +156,7 @@ linksRoutes.get("/items", async (c) => {
   const now = Date.now();
   const { results } = await c.env.DB.prepare(
     `SELECT * FROM items
-     WHERE status IN ('active', 'uploading') AND expires_at > ?
+     WHERE private = 0 AND status IN ('active', 'uploading') AND expires_at > ?
      ORDER BY created_at DESC`,
   )
     .bind(now)

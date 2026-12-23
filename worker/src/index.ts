@@ -3,6 +3,7 @@ import { requireOwnerAuth } from "./lib/auth";
 import { runExpiryCron } from "./lib/expire";
 import { htmlResponse, logError } from "./lib/headers";
 import { renderNotFoundPage } from "./pages/notfound";
+import { clipsRoutes } from "./routes/clips";
 import { downloadsRoutes } from "./routes/downloads";
 import { linksRoutes } from "./routes/links";
 import { publicRoutes } from "./routes/public";
@@ -33,6 +34,7 @@ app.use("/api/*", async (c, next) => {
 app.route("/api", linksRoutes);
 app.route("/api", videosRoutes);
 app.route("/api", downloadsRoutes);
+app.route("/api", clipsRoutes);
 app.route("/api", scanAndUsageRoutes);
 app.route("/", publicRoutes);
 

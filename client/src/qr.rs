@@ -129,13 +129,13 @@ pub fn jpeg_to_gpui_image(bytes: Vec<u8>) -> Arc<Image> {
     Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes))
 }
 
-/// Copies QR PNG to GPUI clipboard and, if `wl-copy` is installed, to the Wayland clipboard.
-/// Returns a user-facing status notice describing where the image was copied.
-pub fn copy_qr_with_notice(png_bytes: &[u8], cx: &mut App) -> &'static str {
+/// Copies a PNG to the GPUI clipboard and, if `wl-copy` is installed, to the Wayland clipboard.
+/// Returns whether other apps can paste it.
+pub fn copy_png(png_bytes: &[u8], cx: &mut App) -> bool {
     let img = Image::from_bytes(ImageFormat::Png, png_bytes.to_vec());
     cx.write_to_clipboard(ClipboardItem::new_image(&img));
 
-    let sys_ok = if let Ok(mut child) = Command::new("wl-copy")
+    if let Ok(mut child) = Command::new("wl-copy")
         .arg("--type")
         .arg("image/png")
         .stdin(Stdio::piped())
@@ -147,9 +147,12 @@ pub fn copy_qr_with_notice(png_bytes: &[u8], cx: &mut App) -> &'static str {
         child.wait().map(|s| s.success()).unwrap_or(false)
     } else {
         false
-    };
+    }
+}
 
-    if sys_ok {
+/// Returns a user-facing status notice describing where the image was copied.
+pub fn copy_qr_with_notice(png_bytes: &[u8], cx: &mut App) -> &'static str {
+    if copy_png(png_bytes, cx) {
         "QR image copied to clipboard"
     } else {
         "Copied in-app (install wl-clipboard for system image paste)"

@@ -1,3 +1,4 @@
+pub mod clip_tab;
 pub mod settings_tab;
 pub mod share_tab;
 pub mod shared_tab;
@@ -8,6 +9,7 @@ use gpui_kit::component::{TitleBar, WindowExt as _};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use clip_tab::ClipTab;
 use settings_tab::SettingsTab;
 use share_tab::{AppNotify, PasteToShare, ShareTab};
 use shared_tab::SharedTab;
@@ -21,6 +23,7 @@ pub struct AppShell {
     active_tab: usize,
     share_tab: Entity<ShareTab>,
     shared_tab: Entity<SharedTab>,
+    clip_tab: Entity<ClipTab>,
     settings_tab: Entity<SettingsTab>,
     _subs: Vec<Subscription>,
 }
@@ -35,6 +38,7 @@ impl AppShell {
         let focus_handle = cx.focus_handle();
         let share_tab = cx.new(|cx| ShareTab::new(shared.clone(), window, cx));
         let shared_tab = cx.new(|cx| SharedTab::new(shared.clone(), window, cx));
+        let clip_tab = cx.new(|cx| ClipTab::new(shared.clone(), window, cx));
         let settings_tab = cx.new(|cx| SettingsTab::new(shared.clone(), window, cx));
 
         if let Some(arg) = initial_arg {
@@ -54,6 +58,7 @@ impl AppShell {
             active_tab: 0,
             share_tab,
             shared_tab,
+            clip_tab,
             settings_tab,
             _subs: vec![sub],
         }
@@ -68,11 +73,12 @@ impl AppShell {
     pub fn select_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active_tab = idx;
         self.shared_tab.update(cx, |t, _| t.set_active(idx == 1));
+        self.clip_tab.update(cx, |t, cx| t.set_active(idx == 2, cx));
         if idx == 0 {
             self.share_tab.update(cx, |t, cx| t.focus_input(window, cx));
         } else if idx == 1 {
             self.shared_tab.update(cx, |t, cx| t.refresh(cx));
-        } else if idx == 2 {
+        } else if idx == 3 {
             self.settings_tab.update(cx, |t, cx| t.refresh_usage(false, cx));
         }
         cx.notify();
@@ -113,10 +119,13 @@ impl Render for AppShell {
                     window.close_dialog(cx);
                     return;
                 }
-                if this.shared_tab.update(cx, |t, cx| t.dismiss_overlay(cx)) {
+                if this.shared_tab.update(cx, |t, cx| t.dismiss_overlay(cx))
+                    || this.clip_tab.update(cx, |t, cx| t.dismiss_overlay(cx))
+                {
                     return;
                 }
                 if this.share_tab.read(cx).has_active_upload()
+                    || this.clip_tab.read(cx).is_adding()
                     || this.settings_tab.read(cx).is_wizard_running()
                 {
                     return;
@@ -130,6 +139,11 @@ impl Render for AppShell {
                             .update(cx, |tab, cx| tab.handle_paste_action(window, cx));
                     },
                 ))
+            })
+            .when(self.active_tab == 2, |this| {
+                this.key_context("ClipTab").on_action(cx.listener(|this, _: &PasteToShare, _, cx| {
+                    this.clip_tab.update(cx, |tab, cx| tab.paste(cx));
+                }))
             })
             .when(client_decorated, |this| {
                 this.child(
@@ -180,6 +194,7 @@ impl Render for AppShell {
                             .selected_index(self.active_tab)
                             .child(Tab::new().label("Share"))
                             .child(Tab::new().label("Shared"))
+                            .child(Tab::new().label("Clipboard"))
                             .child(Tab::new().label("Settings"))
                             .on_click(move |idx, window, cx| {
                                 view_entity.update(cx, |this, cx| this.select_tab(*idx, window, cx));
@@ -202,7 +217,8 @@ impl Render for AppShell {
             })
             .child(div().flex_1().min_h_0().child(match self.active_tab {
                 1 => self.shared_tab.clone().into_any_element(),
-                2 => self.settings_tab.clone().into_any_element(),
+                2 => self.clip_tab.clone().into_any_element(),
+                3 => self.settings_tab.clone().into_any_element(),
                 _ => self.share_tab.clone().into_any_element(),
             }))
     }

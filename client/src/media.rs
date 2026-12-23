@@ -249,8 +249,9 @@ pub struct PreparedVideo {
 
 /// Drops location, camera, author, dates and data tracks. The container uses the same options
 /// (`worker/src/lib/downloader.ts`).
-const STRIP_METADATA: [&str; 10] = [
-    "-map_metadata", "-1", "-map_chapters", "-1", "-write_tmcd", "0", "-fflags", "+bitexact", "-movflags", "+faststart",
+const STRIP_METADATA: [&str; 11] = [
+    // Drones write their position in the subtitles.
+    "-sn", "-map_metadata", "-1", "-map_chapters", "-1", "-write_tmcd", "0", "-fflags", "+bitexact", "-movflags", "+faststart",
 ];
 
 /// Always writes a new file, because the original can hold metadata.

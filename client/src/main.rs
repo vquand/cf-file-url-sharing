@@ -1,5 +1,6 @@
 mod api;
 mod classify;
+mod clips;
 mod config;
 mod fetch;
 mod media;
@@ -116,6 +117,7 @@ fn main() {
         apply_cfshare_theme(cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-v", PasteToShare, Some("ShareTab")),
+            KeyBinding::new("ctrl-v", PasteToShare, Some("ClipTab")),
             KeyBinding::new("escape", CloseWindow, None),
         ]);
         cx.on_window_closed(|cx, _| {
