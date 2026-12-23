@@ -1,5 +1,6 @@
 use crate::api::ScanReport;
 use crate::classify::{StagedInput, classify_input, classify_paths, is_downloadable_url, mime_for_path};
+use crate::fetch::{FetchParams, FetchStep, FetchedLink, get_video_link};
 use crate::media::{
     PrepStrategy, VideoProbe, cleanup_temp_file, extract_thumbnail, prepare_video_for_upload,
     probe_video,
@@ -97,8 +98,8 @@ pub struct ShareTab {
     stage_error: Option<String>,
     busy_label: Option<String>,
     active_upload: Option<ActiveUpload>,
-    /// Status text of the YouTube/Facebook video that the Worker is fetching.
-    active_download: Option<SharedString>,
+    /// What is happening to the YouTube/Facebook link being fetched.
+    active_download: Option<FetchStep>,
     result_card: Option<ShareResultCard>,
     scan_card: Option<ScanCard>,
     resumable: Vec<ResumeState>,
@@ -197,7 +198,7 @@ impl ShareTab {
     }
 
     pub fn has_active_upload(&self) -> bool {
-        self.active_upload.is_some()
+        self.active_upload.is_some() || self.active_download.is_some_and(FetchStep::on_this_pc)
     }
 
     pub fn stage_external_input(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -469,7 +470,7 @@ impl ShareTab {
         .detach();
     }
 
-    /// Same job as the phone's Add page: the Worker downloads the video, this only waits for it.
+    /// Same job as the phone's Add page, but this PC takes over when Cloudflare cannot get the video.
     fn fetch_staged_video(&mut self, cx: &mut Context<Self>) {
         if self.active_download.is_some() {
             return;
@@ -485,48 +486,69 @@ impl ShareTab {
                 return;
             }
         };
-        let ttl = self.current_ttl_hours();
+        let config = &self.shared.read(cx).config;
+        let params = FetchParams {
+            api,
+            url: url.clone(),
+            ttl_hours: self.current_ttl_hours(),
+            max_bytes: config.max_upload_bytes,
+            parallel_parts: config.parallel_parts,
+            ytdlp: "yt-dlp".into(),
+        };
         let theme = self.qr_theme(cx);
-        self.active_download = Some("Fetching the link…".into());
+        self.active_download = Some(FetchStep::CloudFetching);
         self.stage_error = None;
         cx.notify();
 
-        let (phase_tx, mut phase_rx) = futures::channel::mpsc::unbounded::<bool>();
-        let job_url = url.clone();
+        let (step_tx, mut step_rx) = futures::channel::mpsc::unbounded::<FetchStep>();
         let rx = spawn_tokio(async move {
-            let short_url = api
-                .download_video(&job_url, ttl, |phase| {
-                    let _ = phase_tx.unbounded_send(phase == "downloading");
-                })
-                .await?;
-            let qr_png = encode_qr_png_themed(&short_url, theme)?;
-            Ok::<_, anyhow::Error>((short_url, qr_png))
+            let link = get_video_link(params, move |step| {
+                let _ = step_tx.unbounded_send(step);
+            })
+            .await?;
+            let (FetchedLink::Video(short_url) | FetchedLink::Short { url: short_url, .. }) = &link;
+            let qr_png = encode_qr_png_themed(short_url, theme)?;
+            Ok::<_, anyhow::Error>((link, qr_png))
         });
 
         cx.spawn(async move |this, cx| {
             use futures::StreamExt as _;
             // Ends when the job ends, because that drops the sender.
-            while let Some(downloading) = phase_rx.next().await {
-                if downloading {
-                    let _ = this.update(cx, |this, cx| {
-                        this.active_download = Some("Downloading. This can take a minute or two…".into());
-                        cx.notify();
-                    });
-                }
+            while let Some(step) = step_rx.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.active_download = Some(step);
+                    cx.notify();
+                });
             }
             let Ok(res) = rx.await else { return };
             let _ = this.update(cx, |this, cx| {
                 this.active_download = None;
                 match res {
-                    Ok((short_url, qr_png)) => {
+                    Ok((link, qr_png)) => {
+                        let (kind, short_url, title, notice) = match link {
+                            FetchedLink::Video(url) => {
+                                (ShareSuccessKind::Video, url, "Video link ready", "Video URL copied to clipboard")
+                            }
+                            FetchedLink::Short { url, reason } => {
+                                this.stage_error = Some(format!(
+                                    "Could not get the video, so the short link opens the original page. {reason}"
+                                ));
+                                (
+                                    ShareSuccessKind::ShortLink,
+                                    url,
+                                    "Short link ready, without the video",
+                                    "Short URL copied to clipboard",
+                                )
+                            }
+                        };
                         cx.write_to_clipboard(ClipboardItem::new_string(short_url.clone()));
-                        send_notification("Video link ready", &short_url);
+                        send_notification(title, &short_url);
                         this.result_card = Some(ShareResultCard {
-                            kind: ShareSuccessKind::Video,
+                            kind,
                             url: short_url,
                             qr_img: png_to_gpui_image(qr_png.clone()),
                             qr_png,
-                            notice: Some("Video URL copied to clipboard".into()),
+                            notice: Some(notice.into()),
                         });
                         // Something else may be staged by now.
                         if this.staged_url.as_ref() == Some(&url) {
@@ -535,7 +557,9 @@ impl ShareTab {
                         cx.emit(AppNotify::ShareSucceeded);
                     }
                     Err(e) => {
-                        let msg = format!("Could not get the video: {e}");
+                        // A failed upload from this PC can be resumed.
+                        this.resumable = load_resumable_uploads();
+                        let msg = format!("Could not get the video: {e:#}");
                         send_notification("Video download failed", &msg);
                         this.stage_error = Some(msg);
                     }
@@ -942,7 +966,9 @@ impl ShareTab {
     }
 
     fn render_resumable_banners(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex().gap_2().children(self.resumable.iter().map(|r| {
+        // The upload in progress has a resume entry too; resuming or discarding it now would break it.
+        let uploading = self.active_download == Some(FetchStep::PcUploading);
+        v_flex().gap_2().children(self.resumable.iter().filter(move |_| !uploading).map(|r| {
             let r_clone = r.clone();
             let id_del = r.id.clone();
             let total_parts = crate::upload::compute_parts(r.file_size, r.part_size).len();
@@ -1342,19 +1368,23 @@ impl ShareTab {
     }
 
     fn render_active_download(&self, p: &Palette) -> Option<AnyElement> {
-        let status = self.active_download.clone()?;
+        let step = self.active_download?;
         Some(
             card_box(p)
                 .border_color(p.accent.opacity(0.5))
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(status))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(step.label()))
                 .child(
                     div()
                         .text_xs()
                         .text_color(p.muted)
-                        .child("This runs on Cloudflare. If you close the app, find the video in the Shared tab later."),
+                        .child(if step.on_this_pc() {
+                            "This runs on your PC. Keep the app open until it is done."
+                        } else {
+                            "This runs on Cloudflare. If you close the app, find the video in the Shared tab later."
+                        }),
                 )
                 .into_any_element(),
         )

@@ -105,6 +105,18 @@ pub struct ScanPollResponse {
     pub report: Option<ScanReport>,
 }
 
+/// The Worker finished the job without a video, so trying another way is safe.
+#[derive(Debug)]
+pub struct DownloadFailed(pub String);
+
+impl std::fmt::Display for DownloadFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DownloadFailed {}
+
 #[derive(Debug, Clone, Deserialize)]
 struct StartDownloadResponse {
     id: String,
@@ -311,7 +323,7 @@ impl ApiClient {
         loop {
             match self.poll_download(&job.id).await {
                 Ok(DownloadStatus::Done { short_url }) => return Ok(short_url),
-                Ok(DownloadStatus::Error { error }) => return Err(anyhow!(error)),
+                Ok(DownloadStatus::Error { error }) => return Err(DownloadFailed(error).into()),
                 Ok(DownloadStatus::Working { phase }) => {
                     failures = 0;
                     on_phase(&phase);
@@ -520,13 +532,13 @@ impl ApiClient {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::sync::Mutex;
 
     /// Answers one request per connection with the given status and JSON body, in order.
-    fn serve(replies: Vec<(u16, &'static str)>) -> String {
+    pub(crate) fn serve(replies: Vec<(u16, &'static str)>) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {

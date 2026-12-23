@@ -7,10 +7,8 @@ BIN_DEST="$HOME/.local/bin/cfshare"
 ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
 APP_DIR="$HOME/.local/share/applications"
 
-if [ ! -x "$BIN_SRC" ]; then
-  echo "Building cfshare release binary..."
-  cargo build --release -p cfshare --manifest-path "$ROOT_DIR/Cargo.toml"
-fi
+echo "Building cfshare release binary..."
+cargo build --release -p cfshare --manifest-path "$ROOT_DIR/Cargo.toml"
 
 mkdir -p "$HOME/.local/bin" "$ICON_DIR" "$APP_DIR"
 install -m 755 "$BIN_SRC" "$BIN_DEST"

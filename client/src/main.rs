@@ -1,6 +1,7 @@
 mod api;
 mod classify;
 mod config;
+mod fetch;
 mod media;
 mod qr;
 mod qr_art;
