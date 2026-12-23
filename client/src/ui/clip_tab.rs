@@ -396,6 +396,7 @@ impl ClipTab {
             return;
         }
         if self.adding.is_some() {
+            discard_temp(&items);
             self.note = "Still adding the last one. Try again when it is done.".into();
             cx.notify();
             return;
@@ -403,6 +404,7 @@ impl ClipTab {
         let api = match self.shared.read(cx).api_client() {
             Ok(api) => api,
             Err(e) => {
+                discard_temp(&items);
                 self.note = e.to_string();
                 cx.notify();
                 return;
@@ -471,7 +473,7 @@ impl ClipTab {
                 ClipboardEntry::String(s) if !s.text().trim().is_empty() => items.push(NewClip::Text(s.text().clone())),
                 ClipboardEntry::Image(image) => {
                     let dir = temp_media_dir().join(format!("paste-{}", unique_stamp()));
-                    let path = dir.join("Pasted image.png");
+                    let path = dir.join(format!("Pasted image.{}", image.format.extension()));
                     if std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, image.bytes())).is_ok() {
                         items.push(NewClip::File { path, is_temp: true });
                     }
@@ -745,6 +747,16 @@ impl ClipTab {
     }
 }
 
+/// A pasted picture is written to disk before the upload.
+fn discard_temp(items: &[NewClip]) {
+    for item in items {
+        if let NewClip::File { path, is_temp: true } = item {
+            cleanup_temp_file(Some(path));
+            let _ = path.parent().map(std::fs::remove_dir);
+        }
+    }
+}
+
 /// On Wayland, files copied in a file manager arrive as text: one path or file:// URI per line.
 fn copied_files(text: &str) -> Option<Vec<PathBuf>> {
     let paths: Option<Vec<PathBuf>> = text
@@ -764,7 +776,7 @@ fn copied_files(text: &str) -> Option<Vec<PathBuf>> {
 
 /// The text box only takes text, so pictures and files go straight to the list.
 fn is_file_paste(item: &ClipboardItem) -> bool {
-    match item.text().filter(|text| !text.trim().is_empty()) {
+    match item.text().filter(|text| !text.is_empty()) {
         Some(text) => copied_files(&text).is_some(),
         None => !item.entries().is_empty(),
     }
@@ -964,6 +976,13 @@ mod tests {
         }
         assert!(is_file_paste(&ClipboardItem::new_string(uri)));
         assert!(!is_file_paste(&ClipboardItem::new_string("a\nb".into())));
+        assert!(!is_file_paste(&ClipboardItem::new_string(" \n".into())));
+
+        let image = dir.join("paste-1").join("Pasted image.png");
+        std::fs::create_dir_all(image.parent().unwrap()).unwrap();
+        std::fs::write(&image, "x").unwrap();
+        discard_temp(&[NewClip::File { path: image.clone(), is_temp: true }, NewClip::File { path: file.clone(), is_temp: false }]);
+        assert!(!image.parent().unwrap().exists() && file.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
