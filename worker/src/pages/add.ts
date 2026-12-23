@@ -13,12 +13,13 @@ const CLOUDS: Record<string, NimbusVariant> = {
 export const TOKEN_KEY = "cfshare_token";
 
 const MODES = {
-  video: { title: "Add video", hint: "Paste a YouTube or Facebook link." },
+  video: { title: "Add video", hint: "Paste a YouTube or Facebook link.", action: "Get video link" },
   upload: {
     title: "Share a video or photo",
     hint: "Location data is removed from photos, but videos keep it.",
+    action: "Upload and get link",
   },
-  url: { title: "Shorten a URL", hint: "Paste any web link." },
+  url: { title: "Shorten a URL", hint: "Paste any web link.", action: "Shorten URL" },
 };
 export type AddMode = keyof typeof MODES;
 
@@ -27,7 +28,7 @@ export function isAddMode(mode: string | undefined): mode is AddMode {
 }
 
 export function renderAddPage(mode: AddMode): string {
-  const { title, hint } = MODES[mode];
+  const { title, hint, action } = MODES[mode];
   const input =
     mode === "upload"
       ? `<label>Video or photo <input id="file" type="file" accept="video/*,image/jpeg,image/png,image/webp,image/gif" required></label>`
@@ -84,7 +85,7 @@ input,select{
     </label>
     <label id="token-row">API token (saved on this device)
       <input id="token" type="password" autocomplete="current-password" required></label>
-    <button class="btn btn-accent" id="go" type="submit">Get short link</button>
+    <button class="btn btn-accent" id="go" type="submit">${action}</button>
   </form>
   <p id="status" role="status"></p>
   <button class="btn btn-ghost" id="shorten" type="button" hidden>Shorten the URL instead</button>

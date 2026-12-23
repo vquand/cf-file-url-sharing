@@ -285,6 +285,7 @@ describe("Video downloads", () => {
     expect(html).toContain('<a href="/" id="cloud" aria-label="Home">');
 
     const pageFor = async (mode: string) => (await SELF.fetch(`http://example.com/add?share=${mode}`)).text();
+    expect(html).toContain(">Get video link<");
     expect(await pageFor("upload")).toContain('id="file"');
     expect(await pageFor("url")).toContain("Shorten a URL");
     expect(await pageFor("constructor")).toContain("Add video");
