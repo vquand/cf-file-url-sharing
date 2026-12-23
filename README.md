@@ -8,8 +8,8 @@ Personal temporary URL shortener and video sharing tool backed by **Cloudflare W
 
 ```mermaid
 flowchart TD
-    phone["Phone web app<br/>paste a YouTube or Facebook link"]
-    desktop["Desktop app<br/>drop a video, paste a URL or text"]
+    phone["Phone web app<br/>pick a video or photo, paste a link"]
+    desktop["Desktop app<br/>drop a video, paste any link or text"]
     visitor["Anyone with the short link"]
 
     subgraph cf["Your Cloudflare account"]
@@ -28,7 +28,7 @@ flowchart TD
     visitor -->|"opens the short link"| worker
     worker <--> d1
     worker <--> r2
-    worker -->|"phone downloads only"| job
+    worker -->|"YouTube and Facebook links"| job
     job -->|"starts, then destroys"| container
     source -->|"video"| container
     container -->|"MP4 and thumbnail, through the Durable Object"| r2
@@ -36,9 +36,9 @@ flowchart TD
     cron -->|"clears expired items"| d1
 ```
 
-1. **You add something.** The desktop app uploads a video, URL or text. The phone web app sends a YouTube or Facebook link, and a container downloads the video for you.
+1. **You add something.** The desktop app shares a video, URL or text. The phone web app shares a video, photo or URL. Both the desktop app and the phone web app can send a YouTube or Facebook link, and a container downloads the video for you.
 2. **You get a short link.** It expires after 2, 12, 24 or 48 hours.
-3. **Someone opens it.** The Worker plays the video, shows the text, or checks the URL for malware and then redirects.
+3. **Someone opens it.** The Worker shows the video, photo or text, or checks the URL for malware and then redirects.
 4. **It expires.** The link stops working at once, and the next cron run deletes the files.
 
 ## Features
@@ -53,9 +53,10 @@ flowchart TD
 - **In-browser video streaming (up to 500 MB default on Workers Paid):**
   - Client splits videos into 50 MiB chunks, uploads parts in parallel with retry + crash resume, and streams via HTTP `206 Partial Content` (`Range` requests) in a clean dark player page.
   - Optional `ffmpeg`/`ffprobe` integration remuxes browser-friendly videos to `+faststart` MP4, offers conversion for incompatible codecs, generates thumbnails, and can compress oversized videos to fit.
-- **Add videos from a phone:** Open `/add` on your Worker, enter your `API_TOKEN` once, and paste a YouTube or Facebook link. A Cloudflare Container runs `yt-dlp`, stores the MP4 and a thumbnail in R2, and the page shows the short link. The home page (`/`) links to `/add` and lists your active videos, with copy and remove buttons, on devices where the token is saved. Tap the cloud there 5 times quickly to see your Cloudflare usage. Use **Add to Home Screen** or **Install app** in the browser to keep it as an app. Needs Workers Paid. YouTube can refuse a request ("Sign in to confirm you're not a bot"), and private videos cannot be fetched.
+- **Share from a phone:** Open your Worker's home page and tap **Add** to fetch a YouTube or Facebook video, upload a video or photo, or shorten a URL. Enter your `API_TOKEN` once. Photos are drawn again before upload, which removes their location data (GIFs are sent unchanged, and videos keep their metadata).
+- **YouTube and Facebook videos:** Paste a link. A Cloudflare Container runs `yt-dlp`, stores the MP4 and a thumbnail in R2, and the page shows the short link. The home page (`/`) lists everything you share, with copy and remove buttons, on devices where the token is saved. Tap the cloud there 5 times quickly to see your Cloudflare usage. Use **Add to Home Screen** or **Install app** in the browser to keep it as an app. Needs Workers Paid. YouTube can refuse Cloudflare's servers ("Sign in to confirm you're not a bot"). The job then tries again from the US and from Europe; if every try fails, the page offers to shorten the link instead. Private videos cannot be fetched.
 - **Native Rust `gpui` desktop client:**
-  - **Share tab:** Drop local videos (`mp4`, `mov`, `webm`, `mkv`, `m4v`), paste URLs or paths (`Ctrl+V`), generate offline or shortened QR codes (`Copy QR` / `Save PNG`).
+  - **Share tab:** Drop local videos (`mp4`, `mov`, `webm`, `mkv`, `m4v`), paste URLs or paths (`Ctrl+V`), get the video from a YouTube or Facebook link through the same Cloudflare job as `/add`, generate offline or shortened QR codes (`Copy QR` / `Save PNG`).
   - **Shared tab:** Active shares with 1s live countdowns, thumbnails/favicons, clickable scan reports, QR modal, and instant delete.
   - **Settings tab:** One-click Cloudflare setup/redeploy wizard driving `npx wrangler`, OS keyring token storage, plan-aware upload limits, and a usage dashboard with free-tier allowance ring gauges and month-end projections.
 

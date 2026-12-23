@@ -1,5 +1,5 @@
 use crate::api::ScanReport;
-use crate::classify::{StagedInput, classify_input, classify_paths, mime_for_path};
+use crate::classify::{StagedInput, classify_input, classify_paths, is_downloadable_url, mime_for_path};
 use crate::media::{
     PrepStrategy, VideoProbe, cleanup_temp_file, extract_thumbnail, prepare_video_for_upload,
     probe_video,
@@ -97,6 +97,8 @@ pub struct ShareTab {
     stage_error: Option<String>,
     busy_label: Option<String>,
     active_upload: Option<ActiveUpload>,
+    /// Status text of the YouTube/Facebook video that the Worker is fetching.
+    active_download: Option<SharedString>,
     result_card: Option<ShareResultCard>,
     scan_card: Option<ScanCard>,
     resumable: Vec<ResumeState>,
@@ -111,7 +113,7 @@ impl ShareTab {
     ) -> Self {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Drop a video, or paste a URL / file path / any text (Ctrl+V)…")
+                .placeholder("Drop a video, or paste a URL, YouTube / Facebook link, file path or any text (Ctrl+V)…")
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
         });
@@ -140,7 +142,9 @@ impl ShareTab {
                     if *shift || this.active_upload.is_some() || this.busy_label.is_some() {
                         return;
                     }
-                    if this.staged_url.is_some() || this.staged_text.is_some() {
+                    if this.staged_url.as_deref().is_some_and(is_downloadable_url) {
+                        this.fetch_staged_video(cx);
+                    } else if this.staged_url.is_some() || this.staged_text.is_some() {
                         this.shorten_staged(cx);
                     } else if this.staged_video.is_some() {
                         this.start_video_upload(false, cx);
@@ -179,6 +183,7 @@ impl ShareTab {
             stage_error: None,
             busy_label: None,
             active_upload: None,
+            active_download: None,
             result_card: None,
             scan_card: None,
             resumable,
@@ -460,6 +465,83 @@ impl ShareTab {
                     cx.notify();
                 });
             }
+        })
+        .detach();
+    }
+
+    /// Same job as the phone's Add page: the Worker downloads the video, this only waits for it.
+    fn fetch_staged_video(&mut self, cx: &mut Context<Self>) {
+        if self.active_download.is_some() {
+            return;
+        }
+        let Some(url) = self.staged_url.clone() else {
+            return;
+        };
+        let api = match self.shared.read(cx).api_client() {
+            Ok(a) => a,
+            Err(e) => {
+                self.stage_error = Some(e.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let ttl = self.current_ttl_hours();
+        let theme = self.qr_theme(cx);
+        self.active_download = Some("Fetching the link…".into());
+        self.stage_error = None;
+        cx.notify();
+
+        let (phase_tx, mut phase_rx) = futures::channel::mpsc::unbounded::<bool>();
+        let job_url = url.clone();
+        let rx = spawn_tokio(async move {
+            let short_url = api
+                .download_video(&job_url, ttl, |phase| {
+                    let _ = phase_tx.unbounded_send(phase == "downloading");
+                })
+                .await?;
+            let qr_png = encode_qr_png_themed(&short_url, theme)?;
+            Ok::<_, anyhow::Error>((short_url, qr_png))
+        });
+
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            // Ends when the job ends, because that drops the sender.
+            while let Some(downloading) = phase_rx.next().await {
+                if downloading {
+                    let _ = this.update(cx, |this, cx| {
+                        this.active_download = Some("Downloading. This can take a minute or two…".into());
+                        cx.notify();
+                    });
+                }
+            }
+            let Ok(res) = rx.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.active_download = None;
+                match res {
+                    Ok((short_url, qr_png)) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(short_url.clone()));
+                        send_notification("Video link ready", &short_url);
+                        this.result_card = Some(ShareResultCard {
+                            kind: ShareSuccessKind::Video,
+                            url: short_url,
+                            qr_img: png_to_gpui_image(qr_png.clone()),
+                            qr_png,
+                            notice: Some("Video URL copied to clipboard".into()),
+                        });
+                        // Something else may be staged by now.
+                        if this.staged_url.as_ref() == Some(&url) {
+                            this.staged_url = None;
+                        }
+                        cx.emit(AppNotify::ShareSucceeded);
+                    }
+                    Err(e) => {
+                        let msg = format!("Could not get the video: {e}");
+                        send_notification("Video download failed", &msg);
+                        this.stage_error = Some(msg);
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -985,6 +1067,8 @@ impl ShareTab {
 
         if let Some(url) = &self.staged_url {
             let busy = self.busy_label.is_some();
+            let downloadable = is_downloadable_url(url);
+            let shorten = Button::new("btn-shorten");
             return Some(
                 card_box(p)
                     .flex()
@@ -996,7 +1080,7 @@ impl ShareTab {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(pill_badge("URL READY", p.accent))
+                            .child(pill_badge(if downloadable { "VIDEO LINK" } else { "URL READY" }, p.accent))
                             .child(ttl_bar),
                     )
                     .child(
@@ -1015,9 +1099,19 @@ impl ShareTab {
                             .flex()
                             .flex_wrap()
                             .gap_2()
+                            .when(downloadable, |this| {
+                                this.child(
+                                    Button::new("btn-fetch-video")
+                                        .primary()
+                                        .label("Get video link")
+                                        .disabled(busy || self.active_download.is_some())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.fetch_staged_video(cx);
+                                        })),
+                                )
+                            })
                             .child(
-                                Button::new("btn-shorten")
-                                    .primary()
+                                if downloadable { shorten.outline() } else { shorten.primary() }
                                     .label(self.busy_label.clone().unwrap_or_else(|| "Shorten URL".into()))
                                     .disabled(busy)
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1242,6 +1336,25 @@ impl ShareTab {
                         } else {
                             String::new()
                         }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_active_download(&self, p: &Palette) -> Option<AnyElement> {
+        let status = self.active_download.clone()?;
+        Some(
+            card_box(p)
+                .border_color(p.accent.opacity(0.5))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(status))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.muted)
+                        .child("This runs on Cloudflare. If you close the app, find the video in the Shared tab later."),
                 )
                 .into_any_element(),
         )
@@ -1597,6 +1710,7 @@ impl Render for ShareTab {
                                                             .max_w(px(340.))
                                                             .text_sm()
                                                             .child("Videos: mp4, mov, webm, mkv, m4v.")
+                                                            .child("YouTube and Facebook links: get the video, or shorten the URL.")
                                                             .child("Any other text (CJK too) shares as a note.")
                                                             .child("Enter shares, Shift+Enter adds a new line.")
                                                             .child(div().text_color(muted).child(
@@ -1655,6 +1769,7 @@ impl Render for ShareTab {
                     })
                     .when_some(self.render_staging_card(&p, cx), |this, card| this.child(card))
                     .when_some(self.render_active_upload(&p, cx), |this, card| this.child(card))
+                    .when_some(self.render_active_download(&p), |this, card| this.child(card))
                     .when_some(self.render_scan_card(&p, cx), |this, card| this.child(card))
                     .when_some(self.render_result_card(&p, cx), |this, card| this.child(card)),
             )

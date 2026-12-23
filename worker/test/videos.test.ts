@@ -165,8 +165,28 @@ describe("M2 Video multipart & streaming", () => {
 
     const gonePage = await SELF.fetch(`http://example.com/${id}`);
     expect(gonePage.status).toBe(410);
-    expect(await gonePage.text()).toContain("This video expired");
+    expect(await gonePage.text()).toContain("This video or photo expired");
     expect((await SELF.fetch(`http://example.com/m/${id}`)).status).toBe(410);
+  });
+
+  it("shares a photo with its own page and download name, and refuses SVG", async () => {
+    const post = (path: string, body: unknown) =>
+      SELF.fetch(`http://example.com/api${path}`, { method: "POST", headers: AUTH, body: JSON.stringify(body) });
+    expect((await post("/videos", { filename: "x.svg", size: 9, mime: "image/svg+xml" })).status).toBe(400);
+
+    const { id } = await (await post("/videos", { filename: "IMG_1.jpg", size: 5, mime: "image/jpeg" })).json<{ id: string }>();
+    const put = await SELF.fetch(`http://example.com/api/videos/${id}/parts/1`, { method: "PUT", headers: AUTH, body: "photo" });
+    const { etag } = await put.json<{ etag: string }>();
+    expect((await post(`/videos/${id}/complete`, { parts: [{ partNumber: 1, etag }] })).status).toBe(200);
+
+    const html = await (await SELF.fetch(`http://example.com/${id}`)).text();
+    expect(html).toContain(`<img src="/m/${id}"`);
+    expect(html).not.toContain("<video");
+    expect(html).not.toContain("IMG_1");
+    const file = await SELF.fetch(`http://example.com/m/${id}?dl=1`);
+    expect(file.headers.get("Content-Type")).toBe("image/jpeg");
+    expect(file.headers.get("Content-Disposition")).toBe(`attachment; filename="photo-${id}.jpg"`);
+    await file.arrayBuffer();
   });
 
   it("aborts in-progress upload cleanly", async () => {

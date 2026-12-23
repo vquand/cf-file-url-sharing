@@ -6,7 +6,15 @@ export interface DownloadJob {
   id: string;
   url: string;
   ttlHours: AllowedTtlHours;
+  /** Where this attempt must run; unset on the first attempt. */
+  region?: RetryRegion;
 }
+
+// YouTube refuses some Cloudflare addresses. A jurisdiction is the only documented way to move the container.
+const RETRY_REGIONS = ["us", "eu"] as const;
+type RetryRegion = (typeof RETRY_REGIONS)[number];
+
+class BotCheckError extends Error {}
 
 const OUT_FILE = "/tmp/v.mp4";
 // Alarms are killed after 15 minutes, so the whole job must end before that.
@@ -19,12 +27,17 @@ export function isDownloadableUrl(url: URL): boolean {
   return ALLOWED_HOSTS.some((h) => url.hostname === h || url.hostname.endsWith(`.${h}`));
 }
 
-/** One instance (and one container) per download, named by the item id. */
+function isBotCheck(stderr: string): boolean {
+  return /confirm you.re not a bot/i.test(stderr);
+}
+
+/** One instance (and one container) per download attempt, named by the item id. */
 export class Downloader extends DurableObject<Env> {
   private phase: "fetching" | "downloading" = "fetching";
 
-  getPhase(): "fetching" | "downloading" {
-    return this.phase;
+  async getPhase(): Promise<"fetching" | "downloading"> {
+    const next = await this.nextAttempt();
+    return next ? next.getPhase() : this.phase;
   }
 
   async enqueue(job: DownloadJob): Promise<void> {
@@ -34,7 +47,18 @@ export class Downloader extends DurableObject<Env> {
   }
 
   async getError(): Promise<string | null> {
-    return (await this.ctx.storage.get<string>("error")) ?? null;
+    const next = await this.nextAttempt();
+    return next ? next.getError() : ((await this.ctx.storage.get<string>("error")) ?? null);
+  }
+
+  /** The object that took over this download in another region, if any. */
+  private async nextAttempt() {
+    const next = await this.ctx.storage.get<{ id: string; region: RetryRegion }>("next");
+    return next ? this.inRegion(next.region, next.id) : null;
+  }
+
+  inRegion(region: RetryRegion, id: string): Pick<DurableObjectStub<Downloader>, "enqueue" | "getPhase" | "getError"> {
+    return this.env.DOWNLOADER.jurisdiction(region).getByName(id);
   }
 
   async alarm(): Promise<void> {
@@ -52,11 +76,23 @@ export class Downloader extends DurableObject<Env> {
     } catch (err) {
       logError("download_failed", err, { id: job.id });
       // The row can be active even though the update reported an error.
-      if ((await this.itemStatus(job.id)) !== "active") return await this.recordFailure(job.id, err);
+      if ((await this.itemStatus(job.id)) !== "active") {
+        const region = err instanceof BotCheckError && RETRY_REGIONS[job.region ? RETRY_REGIONS.indexOf(job.region) + 1 : 0];
+        return region ? await this.handOver(job, region) : await this.recordFailure(job.id, err);
+      }
     } finally {
       if (this.ctx.container?.running) await this.ctx.container.destroy().catch(() => {});
     }
     await this.ctx.storage.deleteAll();
+  }
+
+  private async handOver(job: DownloadJob, region: RetryRegion): Promise<void> {
+    await this.inRegion(region, job.id).enqueue({ ...job, region });
+    await this.ctx.storage.put("next", { id: job.id, region });
+    await this.ctx.storage.delete("job");
+    // Polls come through this object, so keep the pointer as long as the next attempts and their error can last.
+    await this.ctx.storage.setAlarm(Date.now() + ERROR_RETENTION_MS + RETRY_REGIONS.length * JOB_TIMEOUT_MS);
+    logInfo("download_retry", { id: job.id, region });
   }
 
   private async recordFailure(id: string, err: unknown): Promise<void> {
@@ -95,13 +131,16 @@ export class Downloader extends DurableObject<Env> {
       "--max-filesize", String(maxBytes), "--ppa", "Merger+ffmpeg_o:-movflags +faststart",
       "--print", "after_move:%(.{title,duration})j", "-o", "/tmp/v.%(ext)s", "--", job.url,
     ];
-    let result = await this.exec(container, download, signal);
-    if (result.exitCode !== 0) {
+    let [result] = await Promise.all([this.exec(container, download, signal), this.logLocation(container, job, signal)]);
+    if (result.exitCode !== 0 && !isBotCheck(result.stderr)) {
       // Sites change often and break old releases: update yt-dlp, then try once more.
       await this.exec(container, ["pip", "install", "-q", "-U", "yt-dlp[default,deno]"], signal);
       result = await this.exec(container, download, signal);
     }
     if (result.exitCode !== 0) {
+      if (isBotCheck(result.stderr)) {
+        throw new BotCheckError("YouTube is blocking Cloudflare's servers right now. Try again later.");
+      }
       const line = result.stderr.split("\n").filter((l) => l.startsWith("ERROR:")).at(-1);
       throw new Error((line ?? "yt-dlp failed").slice(0, 500));
     }
@@ -135,9 +174,17 @@ export class Downloader extends DurableObject<Env> {
         job.id,
       )
       .run();
-    // The owner deleted the item while it was downloading.
-    if (updated.changes === 0) await this.deleteFiles(job.id);
+    // The owner deleted the item while it was downloading. An active item was finished by another attempt.
+    if (updated.changes === 0 && (await this.itemStatus(job.id)) !== "active") await this.deleteFiles(job.id);
     logInfo("download_completed", { id: job.id, size });
+  }
+
+  /** Shows in the logs which locations YouTube accepts. */
+  private async logLocation(container: Container, job: DownloadJob, signal: AbortSignal): Promise<void> {
+    const script = "import urllib.request as u; print(u.urlopen('https://www.cloudflare.com/cdn-cgi/trace', timeout=5).read().decode())";
+    const trace = await this.exec(container, ["python3", "-c", script], signal).catch(() => null);
+    const colo = trace?.stdout.match(/^colo=(\w+)/m)?.[1] ?? "unknown";
+    logInfo("download_attempt", { id: job.id, region: job.region ?? "any", colo });
   }
 
   /** A missing thumbnail must not lose the video, so failures only return false. */

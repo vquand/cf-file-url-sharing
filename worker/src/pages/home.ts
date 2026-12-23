@@ -9,7 +9,14 @@ export function renderHomePage(): string {
     installable: true,
     extraStyle: `
 .btn-accent{background:var(--accent);color:#0b1020}
-#add{width:100%;margin-top:8px}
+#add{margin-top:8px}
+#add summary{width:100%;list-style:none}
+#add summary::-webkit-details-marker{display:none}
+#add summary::after{content:"▾"}
+#add[open] summary::after{content:"▴"}
+#add nav{display:grid;margin-top:8px;border:1px solid var(--border);border-radius:10px;overflow:hidden;text-align:left}
+#add nav a{padding:13px 14px;color:var(--fg);text-decoration:none}
+#add nav a+a{border-top:1px solid var(--border)}
 #list{list-style:none;margin:18px 0 0;padding:0;display:grid;gap:10px;text-align:left}
 #list li{display:flex;align-items:center;gap:10px;border-top:1px solid var(--border);padding-top:10px}
 #cloud{touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
@@ -33,7 +40,14 @@ dialog .btn{width:100%;margin-top:16px}
 }`,
     body: `<main class="card">
   <div id="cloud">${nimbusSvg("loading")}</div>
-  <a class="btn btn-accent" id="add" href="/add">Add</a>
+  <details id="add">
+    <summary class="btn btn-accent">Add</summary>
+    <nav>
+      <a href="/add">YouTube or Facebook video</a>
+      <a href="/add?share=upload">Video or photo from this device</a>
+      <a href="/add?share=url">Shorten a URL</a>
+    </nav>
+  </details>
   <ul id="list"></ul>
   <p id="note" role="status"></p>
   <dialog id="usage" aria-labelledby="usage-title">
@@ -56,7 +70,7 @@ dialog .btn{width:100%;margin-top:16px}
     const url = location.origin + item.short_path;
     const link = document.createElement("a");
     link.href = url;
-    const name = (item.filename || item.id).replace(/\\.mp4$/i, "");
+    const name = (item.filename || item.target_url || item.text_preview || item.id).replace(/\\.mp4$/i, "");
     link.textContent = name;
     const copy = document.createElement("button");
     copy.type = "button";
@@ -79,16 +93,16 @@ dialog .btn{width:100%;margin-top:16px}
     remove.setAttribute("aria-label", "Remove " + name);
     remove.append(document.getElementById("trash").content.cloneNode(true));
     remove.addEventListener("click", async () => {
-      if (!confirm('Remove "' + name + '"?\\n\\nThe link stops working and the video is deleted. This cannot be undone.')) return;
+      if (!confirm('Remove "' + name + '"?\\n\\nThe link stops working and any uploaded file is deleted. This cannot be undone.')) return;
       remove.disabled = true;
       try {
         const res = await api("/items/" + item.id, { method: "DELETE" });
         if (!res.ok) throw new Error();
         li.remove();
-        note.textContent = list.children.length ? "" : "No active videos";
+        note.textContent = list.children.length ? "" : "Nothing shared right now";
       } catch {
         remove.disabled = false;
-        note.textContent = "Could not remove the video. Try again.";
+        note.textContent = "Could not remove it. Try again.";
       }
     });
     if (item.has_thumb) {
@@ -112,9 +126,9 @@ dialog .btn{width:100%;margin-top:16px}
       }
       if (!res.ok) throw new Error();
       const { items } = await res.json();
-      const videos = items.filter((i) => i.kind === "video" && i.status === "active");
-      list.replaceChildren(...videos.map(row));
-      note.textContent = videos.length ? "" : "No active videos";
+      const active = items.filter((i) => i.status === "active");
+      list.replaceChildren(...active.map(row));
+      note.textContent = active.length ? "" : "Nothing shared right now";
     } catch {
       note.textContent = "Could not load the list";
     }

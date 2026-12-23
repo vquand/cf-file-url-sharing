@@ -1,5 +1,6 @@
 import { SELF, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import type { DownloadJob, Downloader } from "../src/lib/downloader";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const AUTH = { Authorization: "Bearer test-owner-token-1234567890", "Content-Type": "application/json" };
@@ -22,6 +23,7 @@ type FakeResult = { exitCode?: number; stdout?: string; stderr?: string };
 async function runJob(
   reply: (cmd: string[]) => FakeResult | undefined | Promise<FakeResult | undefined>,
   repeatAlarm = false,
+  setup?: (instance: Downloader) => DownloadJob["region"],
 ) {
   const commands: string[][] = [];
   const encode = (s = "") => new TextEncoder().encode(s);
@@ -55,7 +57,8 @@ async function runJob(
   await runInDurableObject(env.DOWNLOADER.getByName(ID), async (instance, state) => {
     Object.defineProperty(state, "container", { value: container, configurable: true });
     await state.storage.deleteAll();
-    await state.storage.put("job", { id: ID, url: REEL, ttlHours: 2 });
+    const region = setup?.(instance);
+    await state.storage.put("job", { id: ID, url: REEL, ttlHours: 2, ...(region && { region }) });
     await instance.alarm();
     if (repeatAlarm) {
       await state.storage.put("job", { id: ID, url: REEL, ttlHours: 2 });
@@ -161,8 +164,35 @@ describe("Video downloads", () => {
     const commands = await runJob((cmd) =>
       cmd[0] === "yt-dlp" && ++tries === 1 ? { exitCode: 1, stderr: "ERROR: old" } : goodReply(cmd),
     );
-    expect(commands.map((c) => c[0])).toEqual(["true", "yt-dlp", "pip", "yt-dlp", "stat", "cat", "ffmpeg"]);
+    expect(commands.map((c) => c[0]).filter((name) => name !== "python3")).toEqual(["true", "yt-dlp", "pip", "yt-dlp", "stat", "cat", "ffmpeg"]);
     expect((await poll(ID)).state).toBe("done");
+  });
+
+  it("moves to the next region after a YouTube bot check, and stops after the last", async () => {
+    const botCheck = (cmd: string[]) =>
+      cmd[0] === "yt-dlp" ? { exitCode: 1, stderr: "ERROR: Sign in to confirm you\u2019re not a bot" } : undefined;
+    const stub = env.DOWNLOADER.getByName(ID);
+    const next = { enqueue: vi.fn(), getPhase: async () => "downloading", getError: async () => "from next" };
+    const attempt = (region?: "us" | "eu") =>
+      runJob(botCheck, false, (instance) => {
+        vi.spyOn(instance, "inRegion").mockReturnValue(next as never);
+        return region;
+      });
+
+    const first = await attempt();
+    expect(first.some((c) => c[0] === "pip")).toBe(false);
+    expect(next.enqueue).toHaveBeenLastCalledWith({ id: ID, url: REEL, ttlHours: 2, region: "us" });
+    expect(await poll(ID)).toEqual({ state: "working", phase: "downloading" });
+
+    await env.DB.prepare("DELETE FROM items").run();
+    await attempt("us");
+    expect(next.enqueue).toHaveBeenLastCalledWith({ id: ID, url: REEL, ttlHours: 2, region: "eu" });
+
+    await env.DB.prepare("DELETE FROM items").run();
+    await attempt("eu");
+    expect(next.enqueue).toHaveBeenCalledTimes(2);
+    expect(await stub.getError()).toContain("YouTube is blocking");
+    expect((await poll(ID)).state).toBe("error");
   });
 
   it("reports the yt-dlp error, removes the row, then forgets the error", async () => {
@@ -253,5 +283,10 @@ describe("Video downloads", () => {
     const html = await res.text();
     expect(html).toContain('id="url"');
     expect(html).toContain('<a href="/" id="cloud" aria-label="Home">');
+
+    const pageFor = async (mode: string) => (await SELF.fetch(`http://example.com/add?share=${mode}`)).text();
+    expect(await pageFor("upload")).toContain('id="file"');
+    expect(await pageFor("url")).toContain("Shorten a URL");
+    expect(await pageFor("constructor")).toContain("Add video");
   });
 });

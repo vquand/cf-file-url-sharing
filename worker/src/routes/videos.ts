@@ -19,15 +19,16 @@ const EXT_TO_MIME: Record<string, string> = {
   mov: "video/quicktime",
   webm: "video/webm",
   mkv: "video/x-matroska",
+  // Photos are stored as kind 'video' with an image type. A new kind would break installed desktop apps.
+  // SVG stays out: it can run scripts.
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  gif: "image/gif",
 };
 
-const ALLOWED_MIMES = new Set([
-  "video/mp4",
-  "video/quicktime",
-  "video/webm",
-  "video/x-matroska",
-  "video/matroska",
-]);
+const ALLOWED_MIMES = new Set(Object.values(EXT_TO_MIME));
 
 function resolveVideoMime(filename: string, rawMime: unknown): string | null {
   const dot = filename.lastIndexOf(".");
@@ -51,6 +52,14 @@ export function extFromVideoMime(mime: string | null): string {
       return "webm";
     case "video/x-matroska":
       return "mkv";
+    case "image/jpeg":
+      return "jpg";
+    case "image/png":
+      return "png";
+    case "image/webp":
+      return "webp";
+    case "image/gif":
+      return "gif";
     default:
       return "mp4";
   }
@@ -90,7 +99,7 @@ videosRoutes.post("/videos", async (c) => {
 
   const mime = resolveVideoMime(filename, body.mime);
   if (!mime) {
-    return c.json({ error: "Unsupported video format (allowed: mp4, mov, webm, mkv, m4v)" }, 400);
+    return c.json({ error: "Unsupported format (allowed: mp4, mov, webm, mkv, m4v, jpg, png, webp, gif)" }, 400);
   }
 
   const ttlHours = parseTtlHours(body.ttl_hours);

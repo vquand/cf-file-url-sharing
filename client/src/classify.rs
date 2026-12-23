@@ -11,6 +11,15 @@ pub enum StagedInput {
     Text(String),
 }
 
+/// YouTube and Facebook links the Worker can fetch as a video; same hosts as `worker/src/lib/downloader.ts`.
+pub fn is_downloadable_url(url: &str) -> bool {
+    let Ok(parsed) = Url::parse(url) else { return false };
+    let Some(host) = parsed.host_str() else { return false };
+    ["youtube.com", "youtu.be", "facebook.com", "fb.watch"]
+        .iter()
+        .any(|h| host.strip_suffix(h).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
+}
+
 pub fn mime_for_path(path: &Path) -> &'static str {
     let ext = path
         .extension()
@@ -109,6 +118,21 @@ fn validate_video_path(path: &Path) -> Result<StagedInput, String> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn only_youtube_and_facebook_urls_are_downloadable() {
+        for url in [
+            "https://www.youtube.com/shorts/abc",
+            "https://youtu.be/abc",
+            "https://m.facebook.com/reel/1",
+            "https://fb.watch/x/",
+        ] {
+            assert!(is_downloadable_url(url), "{url}");
+        }
+        for url in ["https://notyoutube.com/x", "https://youtube.com.evil.test/x", "https://youtube.com@evil.test/x", "text"] {
+            assert!(!is_downloadable_url(url), "{url}");
+        }
+    }
 
     #[test]
     fn classifies_http_and_https_urls() {

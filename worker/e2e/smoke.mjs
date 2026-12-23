@@ -67,6 +67,70 @@ try {
   const nf = await page.goto(`${BASE}/NoSuch12`);
   assert.equal(nf.status(), 404);
 
+  // Owner pages: pick each kind of share from the Add menu.
+  await page.goto(BASE);
+  await page.evaluate((t) => localStorage.setItem("cfshare_token", t), TOKEN);
+  const share = async (label, act) => {
+    await page.goto(BASE);
+    await page.click("#add summary");
+    await page.click(`text=${label}`);
+    await page.waitForSelector("#go");
+    await act();
+    await page.waitForSelector("#result:not([hidden]), #status.err", { timeout: 20000 });
+    assert.equal(await page.textContent("#status"), "Ready");
+    return page.getAttribute("#short", "href");
+  };
+  await share("Shorten a URL", async () => {
+    await page.fill("#url", "https://example.com/from-phone");
+    await page.click("#go");
+  });
+
+  // Containers are off in local dev, so the fetch fails and the page offers to shorten the link.
+  await share("YouTube or Facebook video", async () => {
+    await page.fill("#url", "https://www.youtube.com/shorts/blocked");
+    await page.click("#go");
+    await page.click("#shorten", { timeout: 20000 });
+    await page.waitForSelector("#result:not([hidden])");
+    assert.equal(await page.isVisible("#shorten"), false);
+  });
+
+  // A photo with an Exif block, as phones write it: the block must not reach the shared file.
+  const jpeg = Buffer.from(
+    await page.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = 5000;
+      c.height = 100;
+      return c.toDataURL("image/jpeg").split(",")[1];
+    }),
+    "base64",
+  );
+  const exif = Buffer.from("\xff\xe1\x00\x13Exif\0\0GPS-SECRET!", "latin1");
+  const photo = Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]);
+  const photoUrl = await share("Video or photo", () =>
+    page.setInputFiles("#file", { name: "IMG_1.jpeg", mimeType: "image/jpeg", buffer: photo }));
+  const stored = Buffer.from(await (await fetch(photoUrl.replace(/\/(\w+)$/, "/m/$1"))).arrayBuffer());
+  assert.equal(stored.includes("GPS-SECRET"), false);
+  await page.goto(photoUrl);
+  await page.waitForFunction(() => document.querySelector("img")?.naturalWidth === 4096);
+
+  const videoUrl = await share("Video or photo", () => page.setInputFiles("#file", MP4));
+  await page.goto(videoUrl);
+  await page.waitForSelector("video[poster]");
+
+  await page.goto(BASE);
+  await page.waitForSelector("#list li");
+  assert.match(await page.textContent("#list"), /IMG_1\.jpg[\s\S]*from-phone/);
+  // A page taller than the screen must still scroll to its top.
+  await page.setViewportSize({ width: 390, height: 300 });
+  assert((await page.evaluate(() => document.querySelector(".card").getBoundingClientRect().top)) >= 0);
+  if (process.env.SHOT_DIR) {
+    await page.setViewportSize({ width: 390, height: 780 });
+    await page.click("#add summary");
+    await page.screenshot({ path: `${process.env.SHOT_DIR}/home.png` });
+    await page.goto(`${BASE}/add?share=upload`);
+    await page.screenshot({ path: `${process.env.SHOT_DIR}/upload.png` });
+  }
+
   assert.deepEqual(errors, []);
   console.log("browser smoke: ok");
 } finally {
