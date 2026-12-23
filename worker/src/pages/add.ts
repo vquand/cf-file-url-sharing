@@ -16,7 +16,7 @@ const MODES = {
   video: { title: "Add video", hint: "Paste a YouTube or Facebook link.", action: "Get video link" },
   upload: {
     title: "Share a video or photo",
-    hint: "Location data is removed from photos, but videos keep it.",
+    hint: "Location, camera and date details are removed before the link works.",
     action: "Upload and get link",
   },
   url: { title: "Shorten a URL", hint: "Paste any web link.", action: "Shorten URL" },

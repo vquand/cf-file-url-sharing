@@ -8,6 +8,15 @@ export function renderHomePage(): string {
     title: "cfshare",
     installable: true,
     extraStyle: `
+body{flex-direction:column}
+main{margin:auto 0}
+footer{padding-top:20px}
+footer button{padding:10px;border:0;background:none;color:var(--muted);font:inherit;font-size:.82rem;text-decoration:underline;cursor:pointer}
+#token-form{display:grid;gap:4px}
+#token-form label{display:grid;gap:6px;font-size:.88rem;color:var(--muted)}
+#token-form input{width:100%;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--fg);font:inherit;font-size:1rem}
+#token-form .btn+.btn{margin-top:6px}
+.btn:disabled{opacity:.6}
 .btn-accent{background:var(--accent);color:#0b1020}
 #add{margin-top:8px}
 #add summary{width:100%;list-style:none}
@@ -55,15 +64,27 @@ dialog .btn{width:100%;margin-top:16px}
     <div id="stats" role="status"></div>
     <form method="dialog"><button class="btn btn-ghost">Close</button></form>
   </dialog>
+  <dialog id="token-dialog" aria-labelledby="token-title">
+    <h2 id="token-title">Change API token</h2>
+    <form id="token-form">
+      <label>New API token (saved on this device)
+        <input id="new-token" type="password" autocomplete="current-password" required></label>
+      <p id="token-note" role="status"></p>
+      <button class="btn btn-accent" id="token-save">Save</button>
+      <button class="btn btn-ghost" id="token-cancel" type="button">Cancel</button>
+    </form>
+  </dialog>
   <template id="trash"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></template>
-</main>`,
+</main>
+<footer><button id="refresh" type="button">Refresh</button><button id="change-token" type="button">Change API token</button></footer>`,
     script: `
 (() => {
   const list = document.getElementById("list");
   const note = document.getElementById("note");
 
-  const token = () => localStorage.getItem(${JSON.stringify(TOKEN_KEY)});
-  const REJECTED = "Your saved API token was rejected. Open the Add page to enter it again.";
+  const KEY = ${JSON.stringify(TOKEN_KEY)};
+  const token = () => localStorage.getItem(KEY);
+  const REJECTED = "Your saved API token was rejected. Use 'Change API token' below to enter it again.";
   const api = (path, init) => fetch("/api" + path, { ...init, headers: { Authorization: "Bearer " + token() } });
 
   function row(item) {
@@ -161,7 +182,7 @@ dialog .btn{width:100%;margin-top:16px}
   }
   async function showUsage() {
     document.getElementById("usage").showModal();
-    if (!token()) return stats.replaceChildren(line("Save your API token on the Add page first."));
+    if (!token()) return stats.replaceChildren(line("Save your API token first, with 'Change API token' at the bottom of the page."));
     stats.replaceChildren(line("Loading…"));
     try {
       const res = await api("/usage?refresh=1");
@@ -191,6 +212,41 @@ dialog .btn{width:100%;margin-top:16px}
       stats.replaceChildren(line("Could not load the usage."));
     }
   }
+  // The installed iPhone app has no reload button. Pages are never cached, so this also loads the latest version.
+  document.getElementById("refresh").addEventListener("click", () => location.reload());
+  const dialog = document.getElementById("token-dialog");
+  const newToken = document.getElementById("new-token");
+  const tokenNote = document.getElementById("token-note");
+  document.getElementById("change-token").addEventListener("click", () => {
+    newToken.value = tokenNote.textContent = "";
+    dialog.showModal();
+  });
+  document.getElementById("token-cancel").addEventListener("click", () => dialog.close());
+  document.getElementById("token-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const save = document.getElementById("token-save");
+    const value = newToken.value.trim();
+    save.disabled = true;
+    tokenNote.textContent = "Checking…";
+    try {
+      // The saved token stays until the new one is known to work.
+      const res = await fetch("/api/health", { headers: { Authorization: "Bearer " + value } });
+      if (res.status === 401) {
+        tokenNote.textContent = "Wrong API token";
+        return;
+      }
+      if (!res.ok) throw new Error();
+      localStorage.setItem(KEY, value);
+      newToken.value = "";
+      dialog.close();
+      load();
+    } catch {
+      tokenNote.textContent = "Could not check the token. Try again.";
+    } finally {
+      save.disabled = false;
+    }
+  });
+
   // Hidden gesture: 5 quick taps on the cloud.
   let taps = 0;
   let lastTap = 0;

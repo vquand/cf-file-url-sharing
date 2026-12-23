@@ -70,7 +70,24 @@ try {
 
   // Owner pages: pick each kind of share from the Add menu.
   await page.goto(BASE);
-  await page.evaluate((t) => localStorage.setItem("cfshare_token", t), TOKEN);
+  const enterToken = async (value) => {
+    await page.fill("#new-token", value);
+    await page.click("#token-save");
+  };
+  const savedToken = () => page.evaluate(() => localStorage.getItem("cfshare_token"));
+  await page.click("#change-token");
+  await enterToken(TOKEN);
+  await page.waitForSelector("#token-dialog", { state: "hidden" });
+  await page.waitForSelector("#list li");
+  await page.click("#change-token");
+  await enterToken("wrong");
+  await page.waitForFunction(() => document.querySelector("#token-note").textContent === "Wrong API token");
+  assert.equal(await savedToken(), TOKEN);
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/token.png` });
+  await page.click("#token-cancel");
+  await page.evaluate(() => { window.beforeRefresh = true; });
+  await page.click("#refresh");
+  await page.waitForFunction(() => !window.beforeRefresh && document.querySelector("#list li"));
   const share = async (label, act) => {
     await page.goto(BASE);
     await page.click("#add summary");
