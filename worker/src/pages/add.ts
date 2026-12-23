@@ -172,11 +172,20 @@ input,select{
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(width * scale));
     canvas.height = Math.max(1, Math.round(height * scale));
-    canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
+    const ctx = canvas.getContext("2d");
+    if (type === "image/jpeg") {
+      // JPEG has no transparency, and see-through areas would turn black.
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise((ok) => canvas.toBlob(ok, type, 0.9));
     if (!blob) throw new Error("This photo could not be read");
     return blob;
   }
+  // Some phones give no type, or a wrong one, so the name counts too.
+  const isPhoto = (file, exts = "jpe?g|png|webp|gif") =>
+    new RegExp("[.](" + exts + ")$", "i").test(file.name) || new RegExp("^image/(" + exts + ")$").test(file.type);
   async function preparePhoto(file) {
     const img = new Image();
     img.src = URL.createObjectURL(file);
@@ -189,8 +198,8 @@ input,select{
       const size = [img.naturalWidth, img.naturalHeight];
       const thumb = await redraw(img, ...size, 640, "image/jpeg");
       // Drawing a GIF again would stop its animation.
-      if (file.type === "image/gif") return { blob: file, name: file.name, thumb };
-      const type = file.type === "image/png" ? "image/png" : "image/jpeg";
+      if (isPhoto(file, "gif")) return { blob: file, name: file.name, thumb };
+      const type = isPhoto(file, "png") ? "image/png" : "image/jpeg";
       // iPhones cannot draw more than about 16 megapixels at once.
       const blob = await redraw(img, ...size, 4096, type);
       const name = file.name.replace(/\\.[^.]*$/, "") + (type === "image/png" ? ".png" : ".jpg");
@@ -244,7 +253,7 @@ input,select{
     const lock = await navigator.wakeLock?.request("screen").catch(() => {});
     let id;
     try {
-      const media = await (file.type.startsWith("image/") ? preparePhoto(file) : prepareVideo(file));
+      const media = await (file.type.startsWith("image/") || isPhoto(file) ? preparePhoto(file) : prepareVideo(file));
       const { blob } = media;
       const job = await api("/videos", {
         method: "POST",

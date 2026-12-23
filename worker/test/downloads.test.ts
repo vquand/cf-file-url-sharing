@@ -14,7 +14,7 @@ const poll = async (id: string) =>
   (await SELF.fetch(`http://example.com/api/downloads/${id}`, { headers: AUTH })).json<{
     state: string;
     error?: string;
-    short_url?: string;
+    short_url?: string; removed?: boolean;
   }>();
 
 type FakeResult = { exitCode?: number; stdout?: string; stderr?: string };
@@ -199,7 +199,7 @@ describe("Video downloads", () => {
     await runJob((cmd) =>
       cmd[0] === "yt-dlp" ? { exitCode: 1, stderr: "WARNING: x\nERROR: Sign in to confirm\n" } : undefined,
     );
-    expect(await poll(ID)).toEqual({ state: "error", error: "ERROR: Sign in to confirm" });
+    expect(await poll(ID)).toEqual({ state: "error", error: "ERROR: Sign in to confirm", removed: false });
     expect(await env.DB.prepare("SELECT id FROM items WHERE id = ?").bind(ID).first()).toBeNull();
 
     await runDurableObjectAlarm(env.DOWNLOADER.getByName(ID));
@@ -222,6 +222,7 @@ describe("Video downloads", () => {
       return goodReply(cmd);
     });
     await deleted;
+    expect((await poll(ID)).removed).toBe(true);
     expect(await env.VIDEOS.head(`v/${ID}`)).toBeNull();
     expect(await env.VIDEOS.head(`t/${ID}`)).toBeNull();
   });

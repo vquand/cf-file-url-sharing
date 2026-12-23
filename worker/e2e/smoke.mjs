@@ -94,7 +94,8 @@ try {
     assert.equal(await page.isVisible("#shorten"), false);
   });
 
-  // A photo with an Exif block, as phones write it: the block must not reach the shared file.
+  // A photo with an Exif block, as phones write it, and no image type, as some send it:
+  // the block must not reach the shared file.
   const jpeg = Buffer.from(
     await page.evaluate(() => {
       const c = document.createElement("canvas");
@@ -107,7 +108,7 @@ try {
   const exif = Buffer.from("\xff\xe1\x00\x13Exif\0\0GPS-SECRET!", "latin1");
   const photo = Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]);
   const photoUrl = await share("Video or photo", () =>
-    page.setInputFiles("#file", { name: "IMG_1.jpeg", mimeType: "image/jpeg", buffer: photo }));
+    page.setInputFiles("#file", { name: "IMG_1.jpeg", mimeType: "application/octet-stream", buffer: photo }));
   const stored = Buffer.from(await (await fetch(photoUrl.replace(/\/(\w+)$/, "/m/$1"))).arrayBuffer());
   assert.equal(stored.includes("GPS-SECRET"), false);
   await page.goto(photoUrl);

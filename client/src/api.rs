@@ -127,7 +127,12 @@ struct StartDownloadResponse {
 enum DownloadStatus {
     Working { phase: String },
     Done { short_url: String },
-    Error { error: String },
+    Error {
+        error: String,
+        /// The owner deleted the item.
+        #[serde(default)]
+        removed: bool,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -323,7 +328,8 @@ impl ApiClient {
         loop {
             match self.poll_download(&job.id).await {
                 Ok(DownloadStatus::Done { short_url }) => return Ok(short_url),
-                Ok(DownloadStatus::Error { error }) => return Err(DownloadFailed(error).into()),
+                Ok(DownloadStatus::Error { error, removed: true }) => return Err(anyhow!(error)),
+                Ok(DownloadStatus::Error { error, .. }) => return Err(DownloadFailed(error).into()),
                 Ok(DownloadStatus::Working { phase }) => {
                     failures = 0;
                     on_phase(&phase);

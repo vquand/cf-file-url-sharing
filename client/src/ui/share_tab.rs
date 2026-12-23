@@ -523,6 +523,8 @@ impl ShareTab {
             let Ok(res) = rx.await else { return };
             let _ = this.update(cx, |this, cx| {
                 this.active_download = None;
+                // A failed upload from this PC can be resumed; a finished one must leave the list.
+                this.resumable = load_resumable_uploads();
                 match res {
                     Ok((link, qr_png)) => {
                         let (kind, short_url, title, notice) = match link {
@@ -557,8 +559,6 @@ impl ShareTab {
                         cx.emit(AppNotify::ShareSucceeded);
                     }
                     Err(e) => {
-                        // A failed upload from this PC can be resumed.
-                        this.resumable = load_resumable_uploads();
                         let msg = format!("Could not get the video: {e:#}");
                         send_notification("Video download failed", &msg);
                         this.stage_error = Some(msg);
@@ -967,7 +967,7 @@ impl ShareTab {
 
     fn render_resumable_banners(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         // The upload in progress has a resume entry too; resuming or discarding it now would break it.
-        let uploading = self.active_download == Some(FetchStep::PcUploading);
+        let uploading = self.active_upload.is_some() || self.active_download == Some(FetchStep::PcUploading);
         v_flex().gap_2().children(self.resumable.iter().filter(move |_| !uploading).map(|r| {
             let r_clone = r.clone();
             let id_del = r.id.clone();
@@ -1139,7 +1139,8 @@ impl ShareTab {
                             .child(
                                 if downloadable { shorten.outline() } else { shorten.primary() }
                                     .label(self.busy_label.clone().unwrap_or_else(|| "Shorten URL".into()))
-                                    .disabled(busy)
+                                    // While fetching, this would share the same video twice.
+                                    .disabled(busy || (downloadable && self.active_download.is_some()))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.shorten_staged(cx);
                                     })),

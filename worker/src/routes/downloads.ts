@@ -58,5 +58,6 @@ downloadsRoutes.get("/downloads/:id", async (c) => {
     return c.json({ state: "working", phase: await c.env.DOWNLOADER.getByName(id).getPhase() });
   }
   const error = row ? null : await c.env.DOWNLOADER.getByName(id).getError();
-  return c.json({ state: "error", error: error ?? "This download no longer exists" });
+  // `removed`: the owner deleted it, so the desktop app must not fetch it again.
+  return c.json({ state: "error", error: error ?? "This download no longer exists", removed: error === null });
 });

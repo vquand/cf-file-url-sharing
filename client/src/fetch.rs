@@ -63,7 +63,7 @@ pub async fn get_video_link(p: FetchParams, on_step: impl Fn(FetchStep)) -> Resu
     };
     let cloud_error = match p.api.download_video(&p.url, p.ttl_hours, on_phase).await {
         Ok(url) => return Ok(FetchedLink::Video(url)),
-        // Any other error, such as a lost connection, may leave the job running: trying here could share it twice.
+        // Any other error must not share it here: a lost connection may leave the job running, or the owner deleted it.
         Err(e) => e.downcast::<DownloadFailed>()?,
     };
 
@@ -146,7 +146,9 @@ async fn run_ytdlp(ytdlp: &Path, dir: &Path, prefix: &str, url: &str, max_bytes:
     };
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        let line = stderr.lines().rev().find(|l| l.starts_with("ERROR:")).unwrap_or("yt-dlp failed");
+        // An old yt-dlp reports an unknown option without the "ERROR:" prefix.
+        let last = |prefix: &str| stderr.lines().rev().find(|l| !l.trim().is_empty() && l.starts_with(prefix));
+        let line = last("ERROR:").or_else(|| last("")).unwrap_or("yt-dlp failed");
         bail!("{}", line.chars().take(300).collect::<String>());
     }
 
@@ -230,6 +232,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn does_not_share_a_video_that_the_owner_deleted() {
+        let base = serve(vec![
+            (202, r#"{"id":"Ab3dE9xQ"}"#),
+            (200, r#"{"state":"error","error":"This download no longer exists","removed":true}"#),
+        ]);
+        let steps = Mutex::new(vec![]);
+        let link = get_video_link(params(&base, "/nonexistent/yt-dlp".into()), |s| steps.lock().unwrap().push(s)).await;
+        assert_eq!(link.unwrap_err().to_string(), "This download no longer exists");
+        assert!(steps.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn uploads_the_video_from_this_pc_when_cloudflare_fails() {
+        let (bin, dir) =
+            fake_ytdlp("upload", r#"printf video > "${out}mp4"; echo "${out}mp4" > "$0.path"; echo '{"title":"A"}'"#);
+        let base = serve(vec![
+            (202, r#"{"id":"Ab3dE9xQ"}"#),
+            (200, r#"{"state":"error","error":"Blocked."}"#),
+            (201, r#"{"id":"TestPcUp","upload_id":"u","part_size":1000}"#),
+            (200, r#"{"part_number":1,"etag":"e"}"#),
+            (200, r#"{"id":"TestPcUp","short_url":"https://s.test/TestPcUp","expires_at":1}"#),
+        ]);
+        let steps = Mutex::new(vec![]);
+        let link = get_video_link(params(&base, bin), |s| steps.lock().unwrap().push(s)).await;
+        assert_eq!(link.unwrap(), FetchedLink::Video("https://s.test/TestPcUp".into()));
+        assert_eq!(*steps.lock().unwrap(), [FetchStep::PcDownloading, FetchStep::PcUploading]);
+        let file = std::fs::read_to_string(dir.with_file_name("yt-dlp.path")).unwrap();
+        assert!(!Path::new(file.trim()).exists());
+    }
+
+    #[tokio::test]
     async fn pc_download_returns_the_file_and_title() {
         let (bin, dir) = fake_ytdlp("ok", r#"printf video > "${out}mp4"; echo '{"title":"A/B","duration":3}'"#);
         let v = download_on_pc(&bin, &dir, "https://youtu.be/x", 1000).await.unwrap();
@@ -243,6 +276,10 @@ mod tests {
         let err = download_on_pc(&bin, &dir, "https://youtu.be/x", 1000).await.err().unwrap();
         assert_eq!(err.to_string(), "ERROR: Sign in");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+        let (bin, dir) = fake_ytdlp("old", r#"echo "yt-dlp: error: no such option: -t" >&2; exit 2"#);
+        let err = download_on_pc(&bin, &dir, "https://youtu.be/x", 1000).await.err().unwrap();
+        assert_eq!(err.to_string(), "yt-dlp: error: no such option: -t");
 
         let (bin, dir) = fake_ytdlp("big", r#"printf toolarge > "${out}mp4"; echo '{}'"#);
         assert!(download_on_pc(&bin, &dir, "https://youtu.be/x", 3).await.is_err());

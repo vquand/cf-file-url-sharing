@@ -131,7 +131,7 @@ export class Downloader extends DurableObject<Env> {
       "--max-filesize", String(maxBytes), "--ppa", "Merger+ffmpeg_o:-movflags +faststart",
       "--print", "after_move:%(.{title,duration})j", "-o", "/tmp/v.%(ext)s", "--", job.url,
     ];
-    let [result] = await Promise.all([this.exec(container, download, signal), this.logLocation(container, job, signal)]);
+    let [result] = await Promise.all([this.exec(container, download, signal), this.logLocation(container, job)]);
     if (result.exitCode !== 0 && !isBotCheck(result.stderr)) {
       // Sites change often and break old releases: update yt-dlp, then try once more.
       await this.exec(container, ["pip", "install", "-q", "-U", "yt-dlp[default,deno]"], signal);
@@ -179,10 +179,10 @@ export class Downloader extends DurableObject<Env> {
     logInfo("download_completed", { id: job.id, size });
   }
 
-  /** Shows in the logs which locations YouTube accepts. */
-  private async logLocation(container: Container, job: DownloadJob, signal: AbortSignal): Promise<void> {
+  /** Shows in the logs which locations YouTube accepts. Has its own time limit, so it cannot use up the job's. */
+  private async logLocation(container: Container, job: DownloadJob): Promise<void> {
     const script = "import urllib.request as u; print(u.urlopen('https://www.cloudflare.com/cdn-cgi/trace', timeout=5).read().decode())";
-    const trace = await this.exec(container, ["python3", "-c", script], signal).catch(() => null);
+    const trace = await this.exec(container, ["python3", "-c", script], AbortSignal.timeout(10_000)).catch(() => null);
     const colo = trace?.stdout.match(/^colo=(\w+)/m)?.[1] ?? "unknown";
     logInfo("download_attempt", { id: job.id, region: job.region ?? "any", colo });
   }
