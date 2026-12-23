@@ -13,7 +13,7 @@ Personal temporary URL shortener and video sharing service backed by Cloudflare 
   - Instant link creation; Cloudflare URL Scanner v2 runs asynchronously (`ctx.waitUntil`) and updates `scan_status` / `scan_report`.
   - On every click (`/api/resolve/:id`), if stored scan is `malicious`/`suspicious` OR `1.1.1.1` Security DoH (`security.cloudflare-dns.com`) returns `0.0.0.0`, the loading page displays a red warning report card (verdict, source, categories, screenshot, Radar link, plain-text URL) and a red **Proceed anyway** button instead of redirecting.
   - Standalone **Scan only** tool in the client queries `/api/scan` without creating a shortlink.
-- **Public pages**: Self-contained HTML/CSS/SVG with the "Nimbus" cloud mascot (`loading`, `sleepy-chain`, `melted-reel`, `magnifier`, `shield`), supporting `prefers-color-scheme` and `prefers-reduced-motion`, plus a dark viewport-filling HTML5 `<video>` player with HTTP `Range` (206) streaming and generic download filename (`video-<id>.<ext>`). No `og:` chat preview tags.
+- **Public pages**: Self-contained HTML/CSS/SVG with the "Nimbus" cloud mascot (`loading`, `sleepy-chain`, `melted-reel`, `magnifier`, `shield`), supporting `prefers-color-scheme` and `prefers-reduced-motion`, plus a dark viewport-filling HTML5 `<video>` player with HTTP `Range` (206) streaming and generic download filename (`video-<id>.<ext>`). Videos with a thumbnail carry `og:image` preview tags. Videos fetched from YouTube or Facebook show their public title there; uploaded videos show "Shared video", so their filenames stay private. For fetched videos, `target_url` holds the source link.
 - **Auth & Secrets**: Owner API routes require `Authorization: Bearer <API_TOKEN>` checked in constant time. Client stores `API_TOKEN` and `CF_API_TOKEN` in the OS keyring (`cfshare` service). Setup/Redeploy wizard in Settings drives `npx wrangler` directly.
 - **Client Tabs**:
   1. **Share** (default): Drop zone (`ExternalPaths`) + text input + `Ctrl+V`, auto-classification, staging card with TTL select, QR code (copy/save PNG), optional `ffmpeg`/`ffprobe` faststart remux/transcode & thumbnailing, parallel resumable multipart upload.
@@ -31,5 +31,5 @@ Personal temporary URL shortener and video sharing service backed by Cloudflare 
 - `scan_uuid`, `scan_status`, `scan_report`, `scanned_at`
 
 ## Routes Summary
-- Public: `GET /`, `GET /:id`, `GET /api/resolve/:id`, `GET /m/:id`, `GET /t/:id`, `GET /s/:id/shot`
-- Owner (Bearer): `GET /api/health`, `POST /api/links`, `POST /api/texts`, `POST /api/scan`, `GET /api/scan/:uuid`, `GET /api/scan/:uuid/shot`, `POST /api/videos`, `PUT /api/videos/:id/parts/:n`, `POST /api/videos/:id/complete`, `DELETE /api/videos/:id/upload`, `PUT /api/videos/:id/thumb`, `GET /api/items`, `DELETE /api/items/:id`, `GET /api/usage`
+- Public: `GET /`, `GET /add`, `GET /:id`, `GET /api/resolve/:id`, `GET /m/:id`, `GET /t/:id`, `GET /s/:id/shot`
+- Owner (Bearer): `GET /api/health`, `POST /api/links`, `POST /api/texts`, `POST /api/scan`, `GET /api/scan/:uuid`, `GET /api/scan/:uuid/shot`, `POST /api/videos`, `PUT /api/videos/:id/parts/:n`, `POST /api/videos/:id/complete`, `DELETE /api/videos/:id/upload`, `PUT /api/videos/:id/thumb`, `POST /api/downloads`, `GET /api/downloads/:id`, `GET /api/items`, `DELETE /api/items/:id`, `GET /api/usage`

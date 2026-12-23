@@ -4,7 +4,9 @@ import { isItemExpired } from "../lib/expire";
 import { htmlResponse, logError } from "../lib/headers";
 import { isValidId } from "../lib/id";
 import { MAX_PENDING_SCAN_AGE_MS, fetchUrlScanResult, fetchUrlScanScreenshot } from "../lib/scanner";
+import { renderAddPage } from "../pages/add";
 import { renderGonePage } from "../pages/gone";
+import { renderHomePage } from "../pages/home";
 import { renderLoadingPage } from "../pages/loading";
 import { renderNotFoundPage } from "../pages/notfound";
 import { renderPlayerPage } from "../pages/player";
@@ -32,7 +34,9 @@ function rangeNotSatisfiable(totalSize: number): Response {
   });
 }
 
-publicRoutes.get("/", () => htmlResponse(renderNotFoundPage(), 404));
+publicRoutes.get("/", () => htmlResponse(renderHomePage()));
+
+publicRoutes.get("/add", () => htmlResponse(renderAddPage()));
 
 publicRoutes.get("/api/resolve/:id", async (c) => {
   const id = c.req.param("id");
@@ -317,5 +321,5 @@ publicRoutes.get("/:id{[0-9A-Za-z]{8}}", async (c) => {
   if (row.kind === "text") {
     return htmlResponse(renderTextPage(row), 200);
   }
-  return htmlResponse(renderPlayerPage(row), 200);
+  return htmlResponse(renderPlayerPage(row, new URL(c.req.url).origin), 200);
 });

@@ -1,9 +1,26 @@
 import { escapeHtml } from "../lib/headers";
 import type { ItemRow } from "../types";
 
-export function renderPlayerPage(row: Pick<ItemRow, "id" | "expires_at" | "has_thumb" | "mime">): string {
+export function renderPlayerPage(row: Pick<ItemRow, "id" | "expires_at" | "has_thumb" | "mime" | "filename" | "target_url">, origin: string): string {
   const id = escapeHtml(row.id);
   const posterAttr = row.has_thumb === 1 ? ` poster="/t/${id}"` : "";
+  // Only a video fetched from a public site shows its title; an uploaded file name stays private.
+  const title = escapeHtml(
+    row.target_url && row.filename
+      ? Array.from(row.filename.replace(/\.mp4$/i, "")).slice(0, 100).join("")
+      : "Shared video",
+  );
+  // Chat apps need an absolute image URL.
+  const previewTags =
+    row.has_thumb === 1
+      ? `
+<meta property="og:title" content="${title}">
+<meta property="og:type" content="website">
+<meta property="og:url" content="${escapeHtml(origin)}/${id}">
+<meta property="og:image" content="${escapeHtml(origin)}/t/${id}">
+<meta property="og:image:type" content="image/jpeg">
+<meta name="twitter:card" content="summary_large_image">`
+      : "";
   const mime = escapeHtml(row.mime ?? "video/mp4");
 
   return `<!doctype html>
@@ -12,7 +29,7 @@ export function renderPlayerPage(row: Pick<ItemRow, "id" | "expires_at" | "has_t
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<title>Shared video</title>
+<title>Shared video</title>${previewTags}
 <style>
 :root{
   --bg:#0b0e15;--panel:#131823;--border:#232b3e;--fg:#eef2ff;--muted:#93a0bd;--accent:#7c9cff;

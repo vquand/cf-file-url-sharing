@@ -212,6 +212,7 @@ describe("M3 Scanning & Usage", () => {
         r2_class_b: { used: number; included: number };
         workers_requests: { used: number; included: number };
         workers_cpu_ms: { used: number; included: number };
+        d1_storage_bytes: { used: number };
       };
       total_estimated_overage_usd: number;
     };
@@ -228,6 +229,7 @@ describe("M3 Scanning & Usage", () => {
     expect(u.meters.workers_requests.used).toBe(12000);
     expect(u.meters.workers_requests.included).toBe(10_000_000);
     expect(u.meters.workers_cpu_ms.used).toBe(18000);
+    expect(u.meters.d1_storage_bytes.used).toBeGreaterThan(0);
     expect(u.total_estimated_overage_usd).toBe(0);
   });
 

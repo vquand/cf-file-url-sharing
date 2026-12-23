@@ -4,7 +4,7 @@ Personal temporary URL shortener and video sharing tool backed by **Cloudflare W
 
 ## Features
 
-- **Same-length links for everything:** Every shared URL and video uses an 8-character random base62 ID (`https://s.<subdomain>.workers.dev/Ab3dE9xQ`). Original video filenames never appear in URLs, R2 keys, or the public player page.
+- **Same-length links for everything:** Every shared URL and video uses an 8-character random base62 ID (`https://s.<subdomain>.workers.dev/Ab3dE9xQ`). Original filenames of uploaded videos never appear in URLs, R2 keys, or the public player page. Videos fetched from YouTube or Facebook show their title in chat previews.
 - **Text snippets:** Paste any text (multi-line, Chinese/Japanese/Korean, emoji) to get a short link to a plain read-only page with a copy button, or an offline QR that holds the text itself (UTF-8 ECI, up to about 2300 bytes, about 770 CJK characters).
 - **Configurable expiry:** `2h`, `12h`, `24h` (default), or `48h`. Expired links and videos return cute self-contained **Nimbus** 410/404 pages. A 15-minute cron cleans expired R2 objects and tombstones rows (purging tombstones after 30 days).
 - **Malicious URL protection + standalone scanner:**
@@ -14,6 +14,7 @@ Personal temporary URL shortener and video sharing tool backed by **Cloudflare W
 - **In-browser video streaming (up to 500 MB default on Workers Paid):**
   - Client splits videos into 50 MiB chunks, uploads parts in parallel with retry + crash resume, and streams via HTTP `206 Partial Content` (`Range` requests) in a clean dark player page.
   - Optional `ffmpeg`/`ffprobe` integration remuxes browser-friendly videos to `+faststart` MP4, offers conversion for incompatible codecs, generates thumbnails, and can compress oversized videos to fit.
+- **Add videos from a phone:** Open `/add` on your Worker, enter your `API_TOKEN` once, and paste a YouTube or Facebook link. A Cloudflare Container runs `yt-dlp`, stores the MP4 and a thumbnail in R2, and the page shows the short link. The home page (`/`) links to `/add` and lists your active videos, with copy and remove buttons, on devices where the token is saved. Tap the cloud there 5 times quickly to see your Cloudflare usage. Needs Workers Paid. YouTube can refuse a request ("Sign in to confirm you're not a bot"), and private videos cannot be fetched.
 - **Native Rust `gpui` desktop client:**
   - **Share tab:** Drop local videos (`mp4`, `mov`, `webm`, `mkv`, `m4v`), paste URLs or paths (`Ctrl+V`), generate offline or shortened QR codes (`Copy QR` / `Save PNG`).
   - **Shared tab:** Active shares with 1s live countdowns, thumbnails/favicons, clickable scan reports, QR modal, and instant delete.
@@ -25,6 +26,8 @@ Personal temporary URL shortener and video sharing tool backed by **Cloudflare W
 
 - Rust toolchain (`rustc` / `cargo`) + Vulkan ICD driver (e.g. `nvidia-utils`, `vulkan-radeon`, or `vulkan-intel`)
 - `nodejs` and `npm` (`sudo pacman -S nodejs npm`) for deploying/updating the Worker via `wrangler`
+- `docker` and `docker-buildx`, with the Docker daemon running (`sudo pacman -S docker docker-buildx`). `wrangler deploy` uses them to build the downloader image
+- Workers Paid, because the phone downloader uses Cloudflare Containers. On Workers Free, remove the `containers` block from `worker/wrangler.jsonc` before you deploy; everything except `/add` downloads still works
 - Optional: `ffmpeg` (`sudo pacman -S ffmpeg`) for video remuxing/transcoding/thumbnails
 - Optional: `wl-clipboard` (`sudo pacman -S wl-clipboard`) for system-wide QR image clipboard copy
 
@@ -62,6 +65,8 @@ npx wrangler dev --port 8787
 ```
 
 For local dev auth, put `API_TOKEN=...` in `worker/.dev.vars` (gitignored).
+
+Containers are off in local dev and tests (`dev.enable_containers` in `wrangler.jsonc`), so `/add` downloads fail there. To test them, run `npx wrangler dev --enable-containers`. A host firewall such as `ufw` can block the container's internet access.
 
 ### Client (`client/`)
 
