@@ -474,7 +474,7 @@ impl ApiClient {
             .http
             .post(format!("{}/api/videos/{id}/complete", self.base_url))
             .bearer_auth(&self.token)
-            .json(&serde_json::json!({ "parts": parts }))
+            .json(&serde_json::json!({ "parts": parts, "stripped": true }))
             .timeout(Duration::from_secs(60))
             .send()
             .await?;

@@ -69,7 +69,7 @@ jobs:
           sudo apt-get install -y ffmpeg
           which google-chrome || (npx playwright-core install --with-deps chrome)
       - name: Generate test video
-        run: ffmpeg -loglevel error -y -f lavfi -i testsrc=duration=3:size=320x240:rate=24 -c:v libx264 -pix_fmt yuv420p "$RUNNER_TEMP/smoke.mp4"
+        run: ffmpeg -loglevel error -y -f lavfi -i testsrc=duration=3:size=320x240:rate=24 -c:v libx264 -pix_fmt yuv420p -metadata comment=SECRET "$RUNNER_TEMP/smoke.mp4"
       - name: Start local worker
         run: |
           echo "API_TOKEN=$API_TOKEN" > .dev.vars
@@ -108,6 +108,6 @@ jobs:
             build-essential pkg-config cmake \
             libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev \
             libwayland-dev libvulkan-dev libfontconfig1-dev libfreetype6-dev \
-            libdbus-1-dev libasound2-dev libssl-dev
+            libdbus-1-dev libasound2-dev libssl-dev ffmpeg
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked

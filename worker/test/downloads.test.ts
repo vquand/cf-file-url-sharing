@@ -142,9 +142,15 @@ describe("Video downloads", () => {
   });
 
   it("keeps the video when the thumbnail fails", async () => {
-    await runJob((cmd) => (cmd[0] === "ffmpeg" ? { exitCode: 1 } : goodReply(cmd)));
+    await runJob((cmd) => (cmd.includes("mjpeg") ? { exitCode: 1 } : goodReply(cmd)));
     expect((await poll(ID)).state).toBe("done");
     expect(await (await SELF.fetch(`http://example.com/${ID}`)).text()).not.toContain("og:image");
+  });
+
+  it("shares nothing when the metadata cannot be removed", async () => {
+    await runJob((cmd) => (cmd.includes("-map_metadata") ? { exitCode: 1 } : goodReply(cmd)));
+    expect((await poll(ID)).error).toContain("could not be removed");
+    expect(await env.VIDEOS.head(`v/${ID}`)).toBeNull();
   });
 
   it("reports the phase while the job runs", async () => {
@@ -164,7 +170,7 @@ describe("Video downloads", () => {
     const commands = await runJob((cmd) =>
       cmd[0] === "yt-dlp" && ++tries === 1 ? { exitCode: 1, stderr: "ERROR: old" } : goodReply(cmd),
     );
-    expect(commands.map((c) => c[0]).filter((name) => name !== "python3")).toEqual(["true", "yt-dlp", "pip", "yt-dlp", "stat", "cat", "ffmpeg"]);
+    expect(commands.map((c) => c[0]).filter((name) => name !== "python3")).toEqual(["true", "yt-dlp", "pip", "yt-dlp", "stat", "ffmpeg", "stat", "cat", "ffmpeg"]);
     expect((await poll(ID)).state).toBe("done");
   });
 

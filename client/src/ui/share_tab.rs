@@ -2,7 +2,7 @@ use crate::api::ScanReport;
 use crate::classify::{StagedInput, classify_input, classify_paths, is_downloadable_url, mime_for_path};
 use crate::fetch::{FetchParams, FetchStep, FetchedLink, get_video_link};
 use crate::media::{
-    PrepStrategy, VideoProbe, cleanup_temp_file, extract_thumbnail, prepare_video_for_upload,
+    PrepStrategy, PreparedVideo, VideoProbe, cleanup_temp_file, extract_thumbnail, prepare_video_for_upload,
     probe_video,
 };
 use crate::qr::{
@@ -703,6 +703,13 @@ impl ShareTab {
         let has_ffmpeg = state_read.ffmpeg.available();
         let ttl = self.current_ttl_hours();
 
+        if !has_ffmpeg {
+            self.stage_error =
+                Some("Install ffmpeg and restart cfshare. It removes the location and camera details before the upload.".into());
+            cx.notify();
+            return;
+        }
+
         let compress = compress_override;
         if staged_ref.size > max_bytes && !compress {
             self.stage_error = Some(format!(
@@ -732,11 +739,7 @@ impl ShareTab {
                 total_bytes: staged.size,
                 speed_bps: 0.0,
                 eta_secs: 0,
-                status_label: if has_ffmpeg {
-                    "Preparing video with ffmpeg…".into()
-                } else {
-                    "Starting upload…".into()
-                },
+                status_label: "Preparing video with ffmpeg…".into(),
             },
             cancel: cancel.clone(),
         });
@@ -745,47 +748,44 @@ impl ShareTab {
         let theme = self.qr_theme(cx);
         crate::runtime::tokio_handle().spawn(async move {
             let result = async {
-                let mut upload_path = staged.path.clone();
-                let mut mime = staged.mime.clone();
-                let mut is_temp = false;
-                let duration_s = staged.probe.as_ref().and_then(|p| p.duration_s);
+                let probe = match staged.probe {
+                    Some(probe) => probe,
+                    None => probe_video(&staged.path).await?,
+                };
+                let duration_s = probe.duration_s;
 
-                if has_ffmpeg && let Some(probe) = staged.probe.as_ref() {
-                        let (ff_tx, mut ff_rx) = mpsc::unbounded_channel::<f32>();
-                        let ff_ui_tx = ui_prog_tx.clone();
-                        let total_for_ff = staged.size;
-                        let label = if compress {
-                            "Compressing video to fit limit…"
-                        } else if probe.strategy == PrepStrategy::TranscodeMp4 && staged.convert_for_browsers {
-                            "Converting video for browsers…"
-                        } else {
-                            "Remuxing faststart MP4…"
-                        };
-                        let ff_fwd = tokio::spawn(async move {
-                            while let Some(pct) = ff_rx.recv().await {
-                                let _ = ff_ui_tx.unbounded_send(UploadProgress {
-                                    bytes_sent: ((pct as f64) * (total_for_ff as f64)) as u64,
-                                    total_bytes: total_for_ff,
-                                    speed_bps: 0.0,
-                                    eta_secs: 0,
-                                    status_label: format!("{label} {:.0}%", pct * 100.0),
-                                });
-                            }
+                let (ff_tx, mut ff_rx) = mpsc::unbounded_channel::<f32>();
+                let ff_ui_tx = ui_prog_tx.clone();
+                let total_for_ff = staged.size;
+                let label = if compress {
+                    "Compressing video to fit limit…"
+                } else if probe.strategy == PrepStrategy::TranscodeMp4 && staged.convert_for_browsers {
+                    "Converting video for browsers…"
+                } else {
+                    "Removing location and camera details…"
+                };
+                let ff_fwd = tokio::spawn(async move {
+                    while let Some(pct) = ff_rx.recv().await {
+                        let _ = ff_ui_tx.unbounded_send(UploadProgress {
+                            bytes_sent: ((pct as f64) * (total_for_ff as f64)) as u64,
+                            total_bytes: total_for_ff,
+                            speed_bps: 0.0,
+                            eta_secs: 0,
+                            status_label: format!("{label} {:.0}%", pct * 100.0),
                         });
-                        let prep = prepare_video_for_upload(
-                            &staged.path,
-                            probe,
-                            staged.convert_for_browsers,
-                            compress.then_some(max_bytes),
-                            Some(ff_tx),
-                            Some(cancel_prep.as_ref()),
-                        )
-                        .await?;
-                        let _ = ff_fwd.await;
-                        upload_path = prep.upload_path;
-                        mime = prep.mime;
-                        is_temp = prep.is_temp;
-                }
+                    }
+                });
+                let prep = prepare_video_for_upload(
+                    &staged.path,
+                    &probe,
+                    staged.convert_for_browsers,
+                    compress.then_some(max_bytes),
+                    Some(ff_tx),
+                    Some(cancel_prep.as_ref()),
+                )
+                .await?;
+                let _ = ff_fwd.await;
+                let PreparedVideo { upload_path, mime, is_temp } = prep;
 
                 let final_size = file_size_and_mtime(&upload_path)?.0;
                 if final_size > max_bytes {
@@ -1187,17 +1187,13 @@ impl ShareTab {
                 let ac = pr.audio_codec.as_deref().unwrap_or("none");
                 format!("{} · {dur} · {res} · {vc}/{ac}", format_bytes(v.size))
             } else if !has_ffmpeg {
-                format!("{} · {} (ffmpeg not found — uploading as-is)", format_bytes(v.size), v.mime)
+                format!("{} · {} (install ffmpeg to upload)", format_bytes(v.size), v.mime)
             } else {
                 format!("{} · {}", format_bytes(v.size), v.mime)
             };
 
             let compat_badge = if !has_ffmpeg {
-                if v.mime == "video/mp4" || v.mime == "video/webm" {
-                    pill_badge("DIRECT UPLOAD", p.accent)
-                } else {
-                    pill_badge("MAY NOT PLAY IN BROWSERS", p.warn)
-                }
+                pill_badge("NEEDS FFMPEG", p.warn)
             } else if let Some(pr) = &v.probe {
                 if pr.browser_friendly {
                     pill_badge("FASTSTART READY", p.success)
@@ -1289,7 +1285,7 @@ impl ShareTab {
                                 Button::new("btn-upload-video")
                                     .primary()
                                     .label("Upload video")
-                                    .disabled(busy || over_limit)
+                                    .disabled(busy || over_limit || !has_ffmpeg)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.start_video_upload(false, cx);
                                     })),

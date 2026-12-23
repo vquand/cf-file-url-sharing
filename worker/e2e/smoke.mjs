@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 const BASE = process.env.BASE_URL ?? "http://localhost:8787";
 const TOKEN = process.env.API_TOKEN;
 const MP4 = process.env.MP4_PATH;
+const CONTAINERS = process.env.CONTAINERS === "1";
 assert(TOKEN && MP4, "API_TOKEN and MP4_PATH are required");
 
 const api = async (path, init = {}) => {
@@ -32,7 +33,7 @@ const part = await api(`/videos/${init.id}/parts/1`, {
 });
 await api(`/videos/${init.id}/complete`, {
   method: "POST",
-  body: JSON.stringify({ parts: [{ partNumber: 1, etag: part.etag }] }),
+  body: JSON.stringify({ parts: [{ partNumber: 1, etag: part.etag }], stripped: true }),
 });
 
 // Range handling uses the stored size.
@@ -76,7 +77,7 @@ try {
     await page.click(`text=${label}`);
     await page.waitForSelector("#go");
     await act();
-    await page.waitForSelector("#result:not([hidden]), #status.err", { timeout: 20000 });
+    await page.waitForSelector("#result:not([hidden]), #status.err", { timeout: CONTAINERS ? 90000 : 20000 });
     assert.equal(await page.textContent("#status"), "Ready");
     return page.getAttribute("#short", "href");
   };
@@ -86,7 +87,7 @@ try {
   });
 
   // Containers are off in local dev, so the fetch fails and the page offers to shorten the link.
-  await share("YouTube or Facebook video", async () => {
+  if (!CONTAINERS) await share("YouTube or Facebook video", async () => {
     await page.fill("#url", "https://www.youtube.com/shorts/blocked");
     await page.click("#go");
     await page.click("#shorten", { timeout: 20000 });
@@ -114,9 +115,29 @@ try {
   await page.goto(photoUrl);
   await page.waitForFunction(() => document.querySelector("img")?.naturalWidth === 4096);
 
-  const videoUrl = await share("Video or photo", () => page.setInputFiles("#file", MP4));
-  await page.goto(videoUrl);
-  await page.waitForSelector("video[poster]");
+  // The container removes the metadata of phone videos and GIFs. It is off in local dev, unless CONTAINERS=1.
+  if (CONTAINERS) {
+    assert(bytes.includes("SECRET"), "MP4_PATH needs a tag that contains SECRET");
+    const videoUrl = await share("Video or photo", () => page.setInputFiles("#file", MP4));
+    const cleaned = Buffer.from(await (await fetch(videoUrl.replace(/\/(\w+)$/, "/m/$1"))).arrayBuffer());
+    assert.equal(cleaned.includes("SECRET") || cleaned.includes("+10.7769"), false);
+    await page.goto(videoUrl);
+    await page.waitForSelector("video[poster]");
+    await page.waitForFunction(() => document.querySelector("video").duration > 2);
+
+    const gif = Buffer.from("R0lGODlhAQABAIAAAP///wAAACH+BlNFQ1JFVAAsAAAAAAEAAQAAAgJEAQA7", "base64");
+    assert(gif.includes("SECRET"));
+    const gifUrl = await share("Video or photo", () =>
+      page.setInputFiles("#file", { name: "a.gif", mimeType: "image/gif", buffer: gif }));
+    const cleanGif = Buffer.from(await (await fetch(gifUrl.replace(/\/(\w+)$/, "/m/$1"))).arrayBuffer());
+    assert.equal(cleanGif.subarray(0, 4).toString(), "GIF8");
+    assert.equal(cleanGif.includes("SECRET"), false);
+  } else {
+    await page.goto(`${BASE}/add?share=upload`);
+    await page.setInputFiles("#file", MP4);
+    await page.waitForFunction(() => document.querySelector("#status").textContent === "Containers are not enabled");
+    assert.equal(await page.isVisible("#shorten"), false);
+  }
 
   await page.goto(BASE);
   await page.waitForSelector("#list li");

@@ -1,6 +1,6 @@
 //! Turns a YouTube or Facebook link into a short link: Cloudflare first, then this PC, then a plain short link.
 use crate::api::{ApiClient, DownloadFailed};
-use crate::media::{extract_thumbnail, temp_media_dir};
+use crate::media::{cleanup_temp_file, extract_thumbnail, prepare_video_for_upload, probe_video, temp_media_dir, unique_stamp};
 use crate::upload::{UploadParams, file_size_and_mtime, run_video_upload};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::process::Command;
 
 const PC_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -68,7 +68,7 @@ pub async fn get_video_link(p: FetchParams, on_step: impl Fn(FetchStep)) -> Resu
     };
 
     on_step(FetchStep::PcDownloading);
-    let video = match download_on_pc(&p.ytdlp, &temp_media_dir(), &p.url, p.max_bytes).await {
+    let video = match download_without_metadata(&p.ytdlp, &p.url, p.max_bytes).await {
         Ok(v) => v,
         Err(pc_error) => {
             on_step(FetchStep::Shortening);
@@ -115,11 +115,21 @@ struct YtdlpMeta {
     duration: Option<f64>,
 }
 
+async fn download_without_metadata(ytdlp: &Path, url: &str, max_bytes: u64) -> Result<PcVideo> {
+    let raw = download_on_pc(ytdlp, &temp_media_dir(), url, max_bytes).await?;
+    let clean = async {
+        let probe = probe_video(&raw.path).await?;
+        prepare_video_for_upload(&raw.path, &probe, false, None, None, None).await
+    }
+    .await;
+    cleanup_temp_file(Some(&raw.path));
+    Ok(PcVideo { path: clean.context("removing the metadata")?.upload_path, ..raw })
+}
+
 /// Same `yt-dlp` options as the Worker's container (`worker/src/lib/downloader.ts`).
 async fn download_on_pc(ytdlp: &Path, dir: &Path, url: &str, max_bytes: u64) -> Result<PcVideo> {
     tokio::fs::create_dir_all(dir).await?;
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let prefix = format!("fetched-{stamp}.");
+    let prefix = format!("fetched-{}.", unique_stamp());
     let result = run_ytdlp(ytdlp, dir, &prefix, url, max_bytes).await;
     if result.is_err() {
         remove_with_prefix(dir, &prefix);
@@ -132,7 +142,6 @@ async fn run_ytdlp(ytdlp: &Path, dir: &Path, prefix: &str, url: &str, max_bytes:
     let run = Command::new(ytdlp)
         .args(["--ignore-config", "-t", "mp4", "--no-playlist", "--playlist-items", "1"])
         .args(["--match-filters", "!is_live", "--max-filesize", &max])
-        .args(["--ppa", "Merger+ffmpeg_o:-movflags +faststart"])
         .args(["--print", "after_move:%(.{title,duration})j", "-o", &format!("{prefix}%(ext)s"), "-P"])
         .arg(dir)
         .args(["--", url])
@@ -246,16 +255,19 @@ mod tests {
     #[tokio::test]
     async fn uploads_the_video_from_this_pc_when_cloudflare_fails() {
         let (bin, dir) =
-            fake_ytdlp("upload", r#"printf video > "${out}mp4"; echo "${out}mp4" > "$0.path"; echo '{"title":"A"}'"#);
+            fake_ytdlp("upload", r#"ffmpeg -loglevel error -f lavfi -i testsrc=duration=1:size=64x64:rate=10 -pix_fmt yuv420p "${out}mp4"
+echo "${out}mp4" > "$0.path"; echo '{"title":"A"}'"#);
         let base = serve(vec![
             (202, r#"{"id":"Ab3dE9xQ"}"#),
             (200, r#"{"state":"error","error":"Blocked."}"#),
-            (201, r#"{"id":"TestPcUp","upload_id":"u","part_size":1000}"#),
+            (201, r#"{"id":"TestPcUp","upload_id":"u","part_size":1000000}"#),
             (200, r#"{"part_number":1,"etag":"e"}"#),
             (200, r#"{"id":"TestPcUp","short_url":"https://s.test/TestPcUp","expires_at":1}"#),
+            (200, "{}"),
         ]);
         let steps = Mutex::new(vec![]);
-        let link = get_video_link(params(&base, bin), |s| steps.lock().unwrap().push(s)).await;
+        let p = FetchParams { max_bytes: 1_000_000, ..params(&base, bin) };
+        let link = get_video_link(p, |s| steps.lock().unwrap().push(s)).await;
         assert_eq!(link.unwrap(), FetchedLink::Video("https://s.test/TestPcUp".into()));
         assert_eq!(*steps.lock().unwrap(), [FetchStep::PcDownloading, FetchStep::PcUploading]);
         let file = std::fs::read_to_string(dir.with_file_name("yt-dlp.path")).unwrap();

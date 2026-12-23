@@ -141,7 +141,7 @@ input,select{
   }
   async function poll(id) {
     $("go").disabled = true;
-    status("Fetching the link…", "fetching");
+    status(MODE === "upload" ? "Processing the upload…" : "Fetching the link…", "fetching");
     for (;;) {
       let job;
       try {
@@ -153,11 +153,14 @@ input,select{
       if (job && job.state === "working" && job.phase === "downloading") {
         status("Downloading. This can take a minute or two…", "downloading");
       }
+      if (job && job.state === "working" && job.phase === "cleaning") {
+        status("Removing location and camera details…", "downloading");
+      }
       if (job && job.state === "error") {
-        history.replaceState(null, "", location.pathname);
+        history.replaceState(null, "", location.pathname + location.search);
         fail(job.error);
         // Empty after a page reload, when the link is no longer known.
-        $("shorten").hidden = !input.value;
+        $("shorten").hidden = MODE === "upload" || !input.value;
         return;
       }
       if (job && job.state === "done") {
@@ -203,7 +206,7 @@ input,select{
       // iPhones cannot draw more than about 16 megapixels at once.
       const blob = await redraw(img, ...size, 4096, type);
       const name = file.name.replace(/\\.[^.]*$/, "") + (type === "image/png" ? ".png" : ".jpg");
-      return { blob, name, thumb };
+      return { blob, name, thumb, stripped: true };
     } finally {
       URL.revokeObjectURL(img.src);
     }
@@ -283,14 +286,17 @@ input,select{
       if (media.thumb) {
         await put("/videos/" + id + "/thumb", new Blob([media.thumb], { type: "image/jpeg" }), () => {}).catch(() => {});
       }
-      const done = await api("/videos/" + id + "/complete", { method: "POST", body: JSON.stringify({ parts }) });
-      succeed(done.short_url);
+      const done = await api("/videos/" + id + "/complete", { method: "POST", body: JSON.stringify({ parts, stripped: media.stripped }) });
+      if (!done.processing) return succeed(done.short_url);
     } catch (err) {
       if (id) api("/videos/" + id + "/upload", { method: "DELETE" }).catch(() => {});
       throw err;
     } finally {
       lock?.release();
     }
+    // Cloudflare removes the location and camera details. This goes on when the page closes.
+    history.replaceState(null, "", "#" + id);
+    await poll(id);
   }
   async function start(mode) {
     if ($("go").disabled) return;
@@ -340,7 +346,7 @@ input,select{
     setTimeout(() => { $("copy").textContent = "Copy link"; }, 1800);
   });
   if ($("token").value) {
-    if (MODE === "video" && location.hash.length === 9) poll(location.hash.slice(1));
+    if (MODE !== "url" && location.hash.length === 9) poll(location.hash.slice(1));
     // Check the saved token now, so a rejected one shows the field before a link is pasted.
     else api("/health").catch((err) => { if (err.fatal) fail(err.message); });
   }

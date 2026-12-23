@@ -206,7 +206,7 @@ videosRoutes.post("/videos/:id/complete", async (c) => {
     return c.json({ error: "Not found" }, 404);
   }
 
-  let body: { parts?: Array<{ partNumber?: unknown; etag?: unknown }> };
+  let body: { parts?: Array<{ partNumber?: unknown; etag?: unknown }>; stripped?: unknown };
   try {
     body = await c.req.json();
   } catch {
@@ -233,16 +233,21 @@ videosRoutes.post("/videos/:id/complete", async (c) => {
   parts.sort((a, b) => a.partNumber - b.partNumber);
 
   const row = await c.env.DB.prepare(
-    `SELECT id, kind, status, ttl_hours, upload_id FROM items WHERE id = ?`,
+    `SELECT id, kind, status, ttl_hours, upload_id, mime FROM items WHERE id = ?`,
   )
     .bind(id)
-    .first<Pick<ItemRow, "id" | "kind" | "status" | "ttl_hours" | "upload_id">>();
+    .first<Pick<ItemRow, "id" | "kind" | "status" | "ttl_hours" | "upload_id" | "mime">>();
 
   if (!row || row.kind !== "video") {
     return c.json({ error: "Not found" }, 404);
   }
   if (row.status !== "uploading" || !row.upload_id) {
     return c.json({ error: "Upload is not active" }, 409);
+  }
+  // `stripped`: the client already removed location, camera and author details.
+  const stripped = body.stripped === true;
+  if (!stripped && row.mime?.startsWith("image/") && row.mime !== "image/gif") {
+    return c.json({ error: "Remove the photo's metadata before uploading it" }, 400);
   }
 
   const mpu = c.env.VIDEOS.resumeMultipartUpload(`v/${id}`, row.upload_id);
@@ -271,6 +276,16 @@ videosRoutes.post("/videos/:id/complete", async (c) => {
   const ttlHours = parseTtlHours(row.ttl_hours) ?? 24;
   const expiresAt = now + ttlHoursToMs(ttlHours);
 
+  const shortUrl = new URL(`/${id}`, c.req.url).toString();
+
+  if (!stripped) {
+    // Stays private until the container has removed the metadata.
+    await c.env.DB.prepare("UPDATE items SET size = ?, upload_id = NULL WHERE id = ?").bind(completedObj.size, id).run();
+    await c.env.DOWNLOADER.getByName(id).enqueue({ id, ttlHours });
+    logInfo("video_strip_started", { id, size: completedObj.size });
+    return c.json({ id, short_url: shortUrl, expires_at: expiresAt, processing: true }, 202);
+  }
+
   await c.env.DB.prepare(
     `UPDATE items
      SET status = 'active', size = ?, upload_id = NULL, expires_at = ?
@@ -280,7 +295,6 @@ videosRoutes.post("/videos/:id/complete", async (c) => {
     .run();
 
   logInfo("video_upload_completed", { id, size: completedObj.size, parts: parts.length, ttl_hours: ttlHours });
-  const shortUrl = new URL(`/${id}`, c.req.url).toString();
   return c.json({ id, short_url: shortUrl, expires_at: expiresAt });
 });
 
