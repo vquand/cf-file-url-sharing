@@ -1,0 +1,257 @@
+import { SELF, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const AUTH = { Authorization: "Bearer test-owner-token-1234567890", "Content-Type": "application/json" };
+const ID = "Dwnld123";
+const REEL = "https://www.facebook.com/reel/1";
+
+const post = (body: unknown, headers: Record<string, string> = AUTH) =>
+  SELF.fetch("http://example.com/api/downloads", { method: "POST", headers, body: JSON.stringify(body) });
+
+const poll = async (id: string) =>
+  (await SELF.fetch(`http://example.com/api/downloads/${id}`, { headers: AUTH })).json<{
+    state: string;
+    error?: string;
+    short_url?: string;
+  }>();
+
+type FakeResult = { exitCode?: number; stdout?: string; stderr?: string };
+
+/** Runs the job for ID against a fake container; `reply` answers each exec by its command name. */
+async function runJob(
+  reply: (cmd: string[]) => FakeResult | undefined | Promise<FakeResult | undefined>,
+  repeatAlarm = false,
+) {
+  const commands: string[][] = [];
+  const encode = (s = "") => new TextEncoder().encode(s);
+  const container = {
+    running: false,
+    images: { base: "img" },
+    start() {
+      this.running = true;
+    },
+    destroy: vi.fn(async function (this: { running: boolean }) {
+      this.running = false;
+    }),
+    async exec(cmd: string[]) {
+      commands.push(cmd);
+      const r = (await reply(cmd)) ?? {};
+      return {
+        stdout: new Blob([r.stdout ?? ""]).stream(),
+        output: async () => ({
+          exitCode: r.exitCode ?? 0,
+          stdout: encode(r.stdout).buffer,
+          stderr: encode(r.stderr).buffer,
+        }),
+      };
+    },
+  };
+  await env.DB.prepare(
+    `INSERT INTO items (id, kind, status, ttl_hours, target_url, created_at, expires_at) VALUES (?, 'video', 'uploading', 2, ?, ?, ?)`,
+  )
+    .bind(ID, REEL, Date.now(), Date.now() + 60_000)
+    .run();
+  await runInDurableObject(env.DOWNLOADER.getByName(ID), async (instance, state) => {
+    Object.defineProperty(state, "container", { value: container, configurable: true });
+    await state.storage.deleteAll();
+    await state.storage.put("job", { id: ID, url: REEL, ttlHours: 2 });
+    await instance.alarm();
+    if (repeatAlarm) {
+      await state.storage.put("job", { id: ID, url: REEL, ttlHours: 2 });
+      await instance.alarm();
+    }
+    if ((await env.DB.prepare("SELECT status FROM items WHERE id = ?").bind(ID).first("status")) === "active") {
+      expect((await state.storage.list()).size).toBe(0);
+    }
+  });
+  expect(container.destroy).toHaveBeenCalledOnce();
+  return commands;
+}
+
+const goodReply = (cmd: string[]): FakeResult | undefined =>
+  ({
+    "yt-dlp": { stdout: '{"title": "My reel", "duration": 9.5}\n' },
+    stat: { stdout: "5\n" },
+    cat: { stdout: "hello" },
+    ffmpeg: { stdout: "jpeg" },
+  })[cmd[0]];
+
+describe("Video downloads", () => {
+  beforeEach(async () => {
+    await env.DB.exec("DELETE FROM items;");
+  });
+
+  it("requires the owner token and an allowed host", async () => {
+    expect((await post({ url: REEL }, { "Content-Type": "application/json" })).status).toBe(401);
+    for (const url of [
+      "https://example.com/v",
+      "https://notyoutube.com/shorts/x",
+      "https://youtube.com.evil.test/x",
+      "https://youtube.com@evil.test/x",
+      "file:///etc/passwd",
+      "--exec=id",
+    ]) {
+      expect((await post({ url })).status, url).toBe(400);
+    }
+    expect((await post({ url: REEL, ttl_hours: 3 })).status).toBe(400);
+  });
+
+  it("queues a download with its source link", async () => {
+    const res = await post({ url: REEL });
+    expect(res.status).toBe(202);
+    const { id } = await res.json<{ id: string }>();
+    // Without a container the job fails quickly and may already have removed the row.
+    const row = await env.DB.prepare("SELECT target_url FROM items WHERE id = ?").bind(id).first();
+    if (row) expect(row.target_url).toBe(REEL);
+    await vi.waitFor(async () => expect((await poll(id)).error).toBe("Containers are not enabled"));
+  });
+
+  it("stores the MP4 and returns the short URL", async () => {
+    const commands = await runJob(goodReply);
+    expect(commands.find((c) => c[0] === "yt-dlp")!.slice(-2)).toEqual(["--", REEL]);
+
+    const job = await poll(ID);
+    expect(job).toMatchObject({ state: "done", short_url: `http://example.com/${ID}` });
+    const media = await SELF.fetch(`http://example.com/m/${ID}`);
+    expect(media.headers.get("Content-Type")).toBe("video/mp4");
+    expect(await media.text()).toBe("hello");
+    const row = await env.DB.prepare("SELECT filename, size, duration_s FROM items WHERE id = ?").bind(ID).first();
+    expect(row).toEqual({ filename: "My reel.mp4", size: 5, duration_s: 9.5 });
+  });
+
+  it("shows a thumbnail in chat previews, and the title only for fetched videos", async () => {
+    await runJob((cmd) =>
+      cmd[0] === "yt-dlp" ? { stdout: '{"title": "My <b> reel", "duration": 1}' } : goodReply(cmd),
+    );
+    const thumb = await SELF.fetch(`http://example.com/t/${ID}`);
+    expect(thumb.headers.get("Content-Type")).toBe("image/jpeg");
+    expect(await thumb.text()).toBe("jpeg");
+    const html = await (await SELF.fetch(`http://example.com/${ID}`)).text();
+    expect(html).toContain(`<meta property="og:image" content="http://example.com/t/${ID}">`);
+    expect(html).toContain('<meta property="og:title" content="My &lt;b&gt; reel">');
+
+    // Without a source link the video is a private upload.
+    await env.DB.prepare("UPDATE items SET target_url = NULL WHERE id = ?").bind(ID).run();
+    const upload = await (await SELF.fetch(`http://example.com/${ID}`)).text();
+    expect(upload).toContain('<meta property="og:title" content="Shared video">');
+    expect(upload).not.toContain("reel");
+  });
+
+  it("keeps the video when the thumbnail fails", async () => {
+    await runJob((cmd) => (cmd[0] === "ffmpeg" ? { exitCode: 1 } : goodReply(cmd)));
+    expect((await poll(ID)).state).toBe("done");
+    expect(await (await SELF.fetch(`http://example.com/${ID}`)).text()).not.toContain("og:image");
+  });
+
+  it("reports the phase while the job runs", async () => {
+    const phases: unknown[] = [];
+    await runJob(async (cmd) => {
+      if (cmd[0] === "true" || cmd[0] === "yt-dlp") phases.push(await poll(ID));
+      return goodReply(cmd);
+    });
+    expect(phases).toEqual([
+      { state: "working", phase: "fetching" },
+      { state: "working", phase: "downloading" },
+    ]);
+  });
+
+  it("updates yt-dlp and retries once after a failure", async () => {
+    let tries = 0;
+    const commands = await runJob((cmd) =>
+      cmd[0] === "yt-dlp" && ++tries === 1 ? { exitCode: 1, stderr: "ERROR: old" } : goodReply(cmd),
+    );
+    expect(commands.map((c) => c[0])).toEqual(["true", "yt-dlp", "pip", "yt-dlp", "stat", "cat", "ffmpeg"]);
+    expect((await poll(ID)).state).toBe("done");
+  });
+
+  it("reports the yt-dlp error, removes the row, then forgets the error", async () => {
+    await runJob((cmd) =>
+      cmd[0] === "yt-dlp" ? { exitCode: 1, stderr: "WARNING: x\nERROR: Sign in to confirm\n" } : undefined,
+    );
+    expect(await poll(ID)).toEqual({ state: "error", error: "ERROR: Sign in to confirm" });
+    expect(await env.DB.prepare("SELECT id FROM items WHERE id = ?").bind(ID).first()).toBeNull();
+
+    await runDurableObjectAlarm(env.DOWNLOADER.getByName(ID));
+    expect((await poll(ID)).error).toBe("This download no longer exists");
+  });
+
+  it("rejects an oversized file and a file cut short", async () => {
+    await runJob((cmd) => (cmd[0] === "stat" ? { stdout: "600000000" } : goodReply(cmd)));
+    expect((await poll(ID)).error).toContain("limit");
+
+    await runJob((cmd) => (cmd[0] === "stat" ? { stdout: "9" } : goodReply(cmd)));
+    expect((await poll(ID)).state).toBe("error");
+    expect(await env.VIDEOS.head(`v/${ID}`)).toBeNull();
+  });
+
+  it("drops the file when the owner deletes the item mid-download", async () => {
+    let deleted: Promise<unknown> | undefined;
+    await runJob((cmd) => {
+      if (cmd[0] === "cat") deleted = env.DB.prepare("UPDATE items SET status = 'expired' WHERE id = ?").bind(ID).run();
+      return goodReply(cmd);
+    });
+    await deleted;
+    expect(await env.VIDEOS.head(`v/${ID}`)).toBeNull();
+    expect(await env.VIDEOS.head(`t/${ID}`)).toBeNull();
+  });
+
+  it("keeps a finished video when the alarm repeats", async () => {
+    await runJob(goodReply, true);
+    expect((await poll(ID)).state).toBe("done");
+    expect(await env.VIDEOS.head(`v/${ID}`)).not.toBeNull();
+    expect(await env.VIDEOS.head(`t/${ID}`)).not.toBeNull();
+  });
+
+  it("cleans up without downloading when the item was removed first", async () => {
+    const start = vi.fn();
+    await env.VIDEOS.put(`v/${ID}`, "left over");
+    await env.DB.prepare(
+      `INSERT INTO items (id, kind, status, ttl_hours, created_at, expires_at) VALUES (?, 'video', 'expired', 2, 0, 0)`,
+    )
+      .bind(ID)
+      .run();
+    await runInDurableObject(env.DOWNLOADER.getByName(ID), async (instance, state) => {
+      Object.defineProperty(state, "container", { value: { running: false, start }, configurable: true });
+      await state.storage.put("job", { id: ID, url: REEL, ttlHours: 2 });
+      // A failed delete must keep the job, so the alarm retry can remove the file.
+      const failing = vi.spyOn(instance as unknown as { deleteFiles(id: string): Promise<void> }, "deleteFiles");
+      failing.mockRejectedValue(new Error("R2 down"));
+      await expect(instance.alarm()).rejects.toThrow("R2 down");
+      expect(await state.storage.get("job")).toBeDefined();
+      failing.mockRestore();
+      await instance.alarm();
+    });
+    expect(start).not.toHaveBeenCalled();
+    expect(await env.VIDEOS.head(`v/${ID}`)).toBeNull();
+  });
+
+  it("keeps the video when an error follows the switch to active", async () => {
+    await runJob(async (cmd) => {
+      if (cmd[0] !== "cat") return goodReply(cmd);
+      await env.VIDEOS.put(`v/${ID}`, "video");
+      await env.DB.prepare("UPDATE items SET status = 'active' WHERE id = ?").bind(ID).run();
+      throw new Error("D1 reply lost");
+    });
+    expect((await poll(ID)).state).toBe("done");
+    expect(await env.VIDEOS.head(`v/${ID}`)).not.toBeNull();
+  });
+
+  it("serves the home page without any item data", async () => {
+    await runJob(goodReply);
+    const res = await SELF.fetch("http://example.com/");
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('href="/add"');
+    expect(html).not.toContain("My reel");
+    expect(html).not.toContain(ID);
+  });
+
+  it("serves the add page", async () => {
+    const res = await SELF.fetch("http://example.com/add");
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('id="url"');
+    expect(html).toContain('<a href="/" id="cloud" aria-label="Home">');
+  });
+});

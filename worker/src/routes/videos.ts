@@ -11,7 +11,7 @@ export const videosRoutes = new Hono<{ Bindings: Env }>();
 export const PART_SIZE_BYTES = 52_428_800; // 50 MiB
 const MAX_PART_BODY_BYTES = 60 * 1024 * 1024;
 const MAX_THUMB_BYTES = 1_048_576; // 1 MiB
-const STALE_UPLOAD_TTL_MS = 6 * 3600 * 1000;
+export const STALE_UPLOAD_TTL_MS = 6 * 3600 * 1000;
 
 const EXT_TO_MIME: Record<string, string> = {
   mp4: "video/mp4",

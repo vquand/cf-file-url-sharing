@@ -1,0 +1,198 @@
+import { TOKEN_KEY } from "./add";
+import { renderLayout } from "./layout";
+import { nimbusSvg } from "./nimbus";
+
+/** Public shell: the list is private, so the browser loads it with the saved owner token. */
+export function renderHomePage(): string {
+  return renderLayout({
+    title: "cfshare",
+    installable: true,
+    extraStyle: `
+.btn-accent{background:var(--accent);color:#0b1020}
+#add{width:100%;margin-top:8px}
+#list{list-style:none;margin:18px 0 0;padding:0;display:grid;gap:10px;text-align:left}
+#list li{display:flex;align-items:center;gap:10px;border-top:1px solid var(--border);padding-top:10px}
+#cloud{touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+dialog{width:min(420px,calc(100vw - 32px));background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:18px;padding:22px}
+dialog::backdrop{background:rgba(0,0,0,.5)}
+dialog h2{font-size:1.1rem;margin:0 0 12px}
+dialog .btn{width:100%;margin-top:16px}
+#stats{display:grid;gap:12px}
+#stats p{margin:0;font-size:.88rem;overflow-wrap:anywhere}
+#stats label{display:grid;gap:4px;font-size:.88rem;font-weight:600}
+#stats small{color:var(--muted);font-weight:400}
+#stats progress{appearance:none;-webkit-appearance:none;width:100%;height:10px;border:0;border-radius:5px;overflow:hidden;background:var(--border)}
+#stats progress::-webkit-progress-bar{background:var(--border)}
+#stats progress::-webkit-progress-value{background:var(--accent)}
+#stats progress::-moz-progress-bar{background:var(--accent)}
+#list .remove{padding:10px;color:var(--danger)}
+#list img{width:44px;height:60px;object-fit:cover;border-radius:8px;background:var(--border);flex:none}
+#list a{
+  flex:1;min-width:0;color:var(--fg);font-size:.95rem;overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}`,
+    body: `<main class="card">
+  <div id="cloud">${nimbusSvg("loading")}</div>
+  <a class="btn btn-accent" id="add" href="/add">Add</a>
+  <ul id="list"></ul>
+  <p id="note" role="status"></p>
+  <dialog id="usage" aria-labelledby="usage-title">
+    <h2 id="usage-title">Cloudflare usage</h2>
+    <div id="stats" role="status"></div>
+    <form method="dialog"><button class="btn btn-ghost">Close</button></form>
+  </dialog>
+  <template id="trash"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></template>
+</main>`,
+    script: `
+(() => {
+  const list = document.getElementById("list");
+  const note = document.getElementById("note");
+
+  const token = () => localStorage.getItem(${JSON.stringify(TOKEN_KEY)});
+  const REJECTED = "Your saved API token was rejected. Open the Add page to enter it again.";
+  const api = (path, init) => fetch("/api" + path, { ...init, headers: { Authorization: "Bearer " + token() } });
+
+  function row(item) {
+    const url = location.origin + item.short_path;
+    const link = document.createElement("a");
+    link.href = url;
+    const name = (item.filename || item.id).replace(/\\.mp4$/i, "");
+    link.textContent = name;
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "btn btn-ghost";
+    copy.textContent = "Copy URL";
+    copy.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(url);
+        copy.textContent = "Copied";
+      } catch {
+        copy.textContent = "Copy failed";
+      }
+      setTimeout(() => { copy.textContent = "Copy URL"; }, 1800);
+    });
+    const li = document.createElement("li");
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn btn-ghost remove";
+    remove.title = "Remove";
+    remove.setAttribute("aria-label", "Remove " + name);
+    remove.append(document.getElementById("trash").content.cloneNode(true));
+    remove.addEventListener("click", async () => {
+      if (!confirm('Remove "' + name + '"?\\n\\nThe link stops working and the video is deleted. This cannot be undone.')) return;
+      remove.disabled = true;
+      try {
+        const res = await api("/items/" + item.id, { method: "DELETE" });
+        if (!res.ok) throw new Error();
+        li.remove();
+        note.textContent = list.children.length ? "" : "No active videos";
+      } catch {
+        remove.disabled = false;
+        note.textContent = "Could not remove the video. Try again.";
+      }
+    });
+    if (item.has_thumb) {
+      const img = document.createElement("img");
+      img.src = "/t/" + item.id;
+      img.alt = "";
+      img.loading = "lazy";
+      li.append(img);
+    }
+    li.append(link, remove, copy);
+    return li;
+  }
+  async function load() {
+    if (!token()) return;
+    try {
+      const res = await api("/items");
+      if (res.status === 401) {
+        list.replaceChildren();
+        note.textContent = REJECTED;
+        return;
+      }
+      if (!res.ok) throw new Error();
+      const { items } = await res.json();
+      const videos = items.filter((i) => i.kind === "video" && i.status === "active");
+      list.replaceChildren(...videos.map(row));
+      note.textContent = videos.length ? "" : "No active videos";
+    } catch {
+      note.textContent = "Could not load the list";
+    }
+  }
+  const stats = document.getElementById("stats");
+  const num = (n) => Math.round(n).toLocaleString();
+  function size(bytes) {
+    for (const [unit, div] of [["GB", 1e9], ["MB", 1e6]]) if (bytes >= div) return (bytes / div).toFixed(1) + " " + unit;
+    return Math.ceil(bytes / 1e3) + " KB";
+  }
+  function line(text) {
+    const p = document.createElement("p");
+    p.textContent = text;
+    return p;
+  }
+  function meter(name, used, included, format) {
+    const label = document.createElement("label");
+    const detail = document.createElement("small");
+    detail.textContent = included === null
+      ? format(used) + " used"
+      : format(Math.max(0, included - used)) + " left of " + format(included) + " (" + format(used) + " used)";
+    label.append(name, detail);
+    if (included !== null) {
+      const bar = document.createElement("progress");
+      bar.max = included;
+      bar.value = used;
+      label.append(bar);
+    }
+    return label;
+  }
+  async function showUsage() {
+    document.getElementById("usage").showModal();
+    if (!token()) return stats.replaceChildren(line("Save your API token on the Add page first."));
+    stats.replaceChildren(line("Loading…"));
+    try {
+      const res = await api("/usage?refresh=1");
+      if (res.status === 401) return stats.replaceChildren(line(REJECTED));
+      if (!res.ok) throw new Error();
+      const u = await res.json();
+      const m = u.meters;
+      const rows = [
+        line("Plan: " + u.plan + " · " + u.live.active_videos + " videos, " + u.live.active_links + " links active"),
+        // R2 includes 10 GB; this counts the videos stored by this app right now.
+        meter("Video storage", u.live.active_video_bytes, m.r2_storage_gb_month.included * 1e9, size),
+        meter("Database", m.d1_storage_bytes.used, m.d1_storage_bytes.included, size),
+      ];
+      if (u.analytics_available) {
+        rows.push(
+          meter("Requests this month", m.workers_requests.used, m.workers_requests.included, num),
+          meter("CPU time this month (ms)", m.workers_cpu_ms.used, m.workers_cpu_ms.included, num),
+          meter("Storage writes this month", m.r2_class_a.used, m.r2_class_a.included, num),
+          meter("Storage reads this month", m.r2_class_b.used, m.r2_class_b.included, num),
+          line("Expected extra cost: $" + u.total_estimated_overage_usd.toFixed(2) + " (containers not counted) · resets in " + u.billing_period.days_left + " days"),
+        );
+      } else {
+        rows.push(line("Monthly numbers unavailable: " + (u.analytics_error || "unknown error")));
+      }
+      stats.replaceChildren(...rows);
+    } catch {
+      stats.replaceChildren(line("Could not load the usage."));
+    }
+  }
+  // Hidden gesture: 5 quick taps on the cloud.
+  let taps = 0;
+  let lastTap = 0;
+  document.getElementById("cloud").addEventListener("click", () => {
+    const now = Date.now();
+    taps = now - lastTap < 600 ? taps + 1 : 1;
+    lastTap = now;
+    if (taps === 5) {
+      taps = 0;
+      showUsage();
+    }
+  });
+
+  // Also fires when the back button restores this page from memory.
+  addEventListener("pageshow", load);
+})();
+`,
+  });
+}

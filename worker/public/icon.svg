@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff6b4a"/>
+      <stop offset=".55" stop-color="#ff9640"/>
+      <stop offset="1" stop-color="#ffc861"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#sky)"/>
+  <circle cx="256" cy="330" r="150" fill="#ffe29a" opacity=".45"/>
+  <!-- Cloud from src/pages/nimbus.ts, kept inside the maskable safe circle -->
+  <g transform="translate(256 258) scale(3) translate(-82 -65.5)">
+    <path d="M46 101c-10 0-18-9-18-20 0-13 7-24 16-25 4-15 18-26 35-26 19 0 35 14 37 32 9 2 16 10 16 19 0 11-9 20-20 20H46z" fill="#fff" stroke="#2c3550" stroke-width="3" stroke-linejoin="round"/>
+    <circle cx="72" cy="70" r="3.8" fill="#2c3550"/>
+    <circle cx="96" cy="70" r="3.8" fill="#2c3550"/>
+    <path d="M79 79 q5 5 10 0" stroke="#2c3550" stroke-width="2.8" stroke-linecap="round" fill="none"/>
+    <circle cx="63" cy="77" r="4.5" fill="#ff8ea6" opacity=".65"/>
+    <circle cx="105" cy="77" r="4.5" fill="#ff8ea6" opacity=".65"/>
+  </g>
+</svg>

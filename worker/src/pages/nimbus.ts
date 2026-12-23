@@ -3,7 +3,10 @@ export type NimbusVariant =
   | "sleepy-chain"
   | "melted-reel"
   | "magnifier"
-  | "shield";
+  | "shield"
+  | "download"
+  | "sad"
+  | "happy";
 
 const CLOUD_BASE = `
   <ellipse cx="90" cy="118" rx="44" ry="8" fill="currentColor" opacity="0.1"/>
@@ -82,6 +85,44 @@ export function nimbusSvg(variant: NimbusVariant): string {
     <path d="M20 2 L36 9 v12 c0 12-7 20-16 25 C11 41 4 33 4 21 V9 Z" fill="var(--danger-bg)" stroke="var(--danger)" stroke-width="3"/>
     <line x1="20" y1="14" x2="20" y2="26" stroke="var(--danger)" stroke-width="3.2" stroke-linecap="round"/>
     <circle cx="20" cy="33" r="2" fill="var(--danger)"/>
+  </g>
+</svg>`;
+
+    case "download":
+      return `<svg class="nimbus" viewBox="0 0 180 140" width="180" height="140" aria-hidden="true">
+  ${CLOUD_BASE}
+  <circle cx="72" cy="66" r="3.5" fill="var(--stroke)"/>
+  <circle cx="96" cy="66" r="3.5" fill="var(--stroke)"/>
+  <circle cx="84" cy="78" r="4" fill="var(--stroke)"/>
+  <g class="film" transform="translate(70,4)">
+    <rect width="28" height="20" rx="4" fill="var(--accent)" stroke="var(--stroke)" stroke-width="2.5"/>
+    <path d="M11 5.5 l8 4.5 l-8 4.5 z" fill="var(--stroke)"/>
+  </g>
+</svg>`;
+
+    case "sad":
+      return `<svg class="nimbus" viewBox="0 0 180 140" width="180" height="140" aria-hidden="true">
+  <g class="shake">
+    ${CLOUD_BASE}
+    <path d="M67 66 l8 8 m0 -8 l-8 8 M92 66 l8 8 m0 -8 l-8 8" stroke="var(--stroke)" stroke-width="2.6" stroke-linecap="round"/>
+    <path d="M78 84 q6 -6 12 0" stroke="var(--stroke)" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+  </g>
+  <path class="drop" d="M112 74 q6 8 0 12 q-6 -4 0 -12z" fill="var(--accent)"/>
+</svg>`;
+
+    case "happy":
+      return `<svg class="nimbus" viewBox="0 0 180 140" width="180" height="140" aria-hidden="true">
+  <g class="jump">
+    ${CLOUD_BASE}
+    <path d="M66 71 q5 -6 10 0 M91 71 q5 -6 10 0" stroke="var(--stroke)" stroke-width="2.8" stroke-linecap="round" fill="none"/>
+    <path d="M76 77 q8 10 16 0z" fill="var(--stroke)"/>
+    <circle cx="62" cy="77" r="4.5" fill="var(--blush)" opacity="0.6"/>
+    <circle cx="106" cy="77" r="4.5" fill="var(--blush)" opacity="0.6"/>
+  </g>
+  <g class="sparkles" fill="var(--warn)">
+    <path d="M24 34 l3 7 l7 3 l-7 3 l-3 7 l-3 -7 l-7 -3 l7 -3z"/>
+    <path d="M148 22 l3 7 l7 3 l-7 3 l-3 7 l-3 -7 l-7 -3 l7 -3z"/>
+    <path d="M158 80 l2 5 l5 2 l-5 2 l-2 5 l-2 -5 l-5 -2 l5 -2z"/>
   </g>
 </svg>`;
   }

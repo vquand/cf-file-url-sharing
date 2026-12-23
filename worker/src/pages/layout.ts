@@ -1,10 +1,18 @@
 import { escapeHtml } from "../lib/headers";
 
+// Only the owner's pages: visitors of a shared link should not be offered the app.
+const APP_HEAD = `<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="cfshare">
+<meta name="theme-color" content="#ff6b4a">`;
+
 export function renderLayout(opts: {
   title: string;
   body: string;
   extraStyle?: string;
   script?: string;
+  installable?: boolean;
 }): string {
   return `<!doctype html>
 <html lang="en">
@@ -13,6 +21,7 @@ export function renderLayout(opts: {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <title>${escapeHtml(opts.title)}</title>
+${opts.installable ? APP_HEAD : ""}
 <style>
 :root{
   --bg:#f5f7fc;--card:#ffffff;--border:#e2e8f5;--fg:#171c2b;--muted:#64708a;

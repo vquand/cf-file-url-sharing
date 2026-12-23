@@ -156,17 +156,7 @@ async function queryD1Stats(env: Env, now: number): Promise<{
     }
   }
 
-  let d1Bytes = 0;
-  try {
-    const pragma = await env.DB.prepare(
-      `SELECT page_count * page_size AS size FROM pragma_page_count(), pragma_page_size()`,
-    ).first<{ size: number }>();
-    d1Bytes = Number(pragma?.size ?? 0);
-  } catch {
-    d1Bytes = 0;
-  }
-
-  return { live, d1Bytes };
+  return { live, d1Bytes: rows.meta.size_after ?? 0 };
 }
 
 interface GraphqlData {
