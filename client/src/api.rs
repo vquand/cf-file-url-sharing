@@ -105,6 +105,36 @@ pub struct ScanPollResponse {
     pub report: Option<ScanReport>,
 }
 
+/// The Worker finished the job without a video, so trying another way is safe.
+#[derive(Debug)]
+pub struct DownloadFailed(pub String);
+
+impl std::fmt::Display for DownloadFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DownloadFailed {}
+
+#[derive(Debug, Clone, Deserialize)]
+struct StartDownloadResponse {
+    id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+enum DownloadStatus {
+    Working { phase: String },
+    Done { short_url: String },
+    Error {
+        error: String,
+        /// The owner deleted the item.
+        #[serde(default)]
+        removed: bool,
+    },
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct InitVideoResponse {
     pub id: String,
@@ -280,6 +310,52 @@ impl ApiClient {
         Self::check_json(res).await
     }
 
+    /// Has the Worker fetch a YouTube or Facebook video and waits for its short URL.
+    /// `on_phase` gets "fetching" or "downloading" after each poll.
+    pub async fn download_video(&self, url: &str, ttl_hours: u32, on_phase: impl Fn(&str)) -> Result<String> {
+        let res = self
+            .http
+            .post(format!("{}/api/downloads", self.base_url))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({ "url": url, "ttl_hours": ttl_hours }))
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await?;
+        let job: StartDownloadResponse = Self::check_json(res).await?;
+
+        // The job runs on Cloudflare, so a short network loss here must not fail it.
+        let mut failures = 0;
+        loop {
+            match self.poll_download(&job.id).await {
+                Ok(DownloadStatus::Done { short_url }) => return Ok(short_url),
+                Ok(DownloadStatus::Error { error, removed: true }) => return Err(anyhow!(error)),
+                Ok(DownloadStatus::Error { error, .. }) => return Err(DownloadFailed(error).into()),
+                Ok(DownloadStatus::Working { phase }) => {
+                    failures = 0;
+                    on_phase(&phase);
+                }
+                Err(e) => {
+                    failures += 1;
+                    if failures >= 10 {
+                        return Err(e.context("Lost contact with the Worker. The video may still appear in the Shared tab"));
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    async fn poll_download(&self, id: &str) -> Result<DownloadStatus> {
+        let res = self
+            .http
+            .get(format!("{}/api/downloads/{id}", self.base_url))
+            .bearer_auth(&self.token)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await?;
+        Self::check_json(res).await
+    }
+
     pub async fn list_items(&self) -> Result<Vec<ItemDto>> {
         let res = self
             .http
@@ -398,7 +474,7 @@ impl ApiClient {
             .http
             .post(format!("{}/api/videos/{id}/complete", self.base_url))
             .bearer_auth(&self.token)
-            .json(&serde_json::json!({ "parts": parts }))
+            .json(&serde_json::json!({ "parts": parts, "stripped": true }))
             .timeout(Duration::from_secs(60))
             .send()
             .await?;
@@ -458,5 +534,71 @@ impl ApiClient {
             .send()
             .await?;
         Self::check_json(res).await
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::Mutex;
+
+    /// Answers one request per connection with the given status and JSON body, in order.
+    pub(crate) fn serve(replies: Vec<(u16, &'static str)>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (status, body) in replies {
+                let mut stream = BufReader::new(listener.accept().unwrap().0);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    stream.read_line(&mut line).unwrap();
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                stream.read_exact(&mut vec![0; length]).unwrap();
+                write!(
+                    stream.get_mut(),
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn download_survives_a_failed_poll_and_reports_phases() {
+        let api = ApiClient::new(
+            &serve(vec![
+                (202, r#"{"id":"Ab3dE9xQ"}"#),
+                (502, "{}"),
+                (200, r#"{"state":"working","phase":"downloading"}"#),
+                (200, r#"{"state":"done","short_url":"https://s.test/Ab3dE9xQ","expires_at":1}"#),
+            ]),
+            "t",
+        )
+        .unwrap();
+        let phases = Mutex::new(vec![]);
+        let url = api.download_video("https://youtu.be/x", 24, |p| phases.lock().unwrap().push(p.to_string())).await;
+        assert_eq!(url.unwrap(), "https://s.test/Ab3dE9xQ");
+        assert_eq!(*phases.lock().unwrap(), ["downloading"]);
+    }
+
+    #[tokio::test]
+    async fn download_returns_the_job_error() {
+        let api = ApiClient::new(
+            &serve(vec![(202, r#"{"id":"Ab3dE9xQ"}"#), (200, r#"{"state":"error","error":"Private video"}"#)]),
+            "t",
+        )
+        .unwrap();
+        let err = api.download_video("https://youtu.be/x", 24, |_| {}).await.unwrap_err();
+        assert_eq!(err.to_string(), "Private video");
     }
 }

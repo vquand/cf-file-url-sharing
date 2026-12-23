@@ -4,7 +4,7 @@ import { isItemExpired } from "../lib/expire";
 import { htmlResponse, logError } from "../lib/headers";
 import { isValidId } from "../lib/id";
 import { MAX_PENDING_SCAN_AGE_MS, fetchUrlScanResult, fetchUrlScanScreenshot } from "../lib/scanner";
-import { renderAddPage } from "../pages/add";
+import { isAddMode, renderAddPage } from "../pages/add";
 import { renderGonePage } from "../pages/gone";
 import { renderHomePage } from "../pages/home";
 import { renderLoadingPage } from "../pages/loading";
@@ -36,7 +36,10 @@ function rangeNotSatisfiable(totalSize: number): Response {
 
 publicRoutes.get("/", () => htmlResponse(renderHomePage()));
 
-publicRoutes.get("/add", () => htmlResponse(renderAddPage()));
+publicRoutes.get("/add", (c) => {
+  const mode = c.req.query("share");
+  return htmlResponse(renderAddPage(isAddMode(mode) ? mode : "video"));
+});
 
 publicRoutes.get("/api/resolve/:id", async (c) => {
   const id = c.req.param("id");
@@ -239,7 +242,7 @@ publicRoutes.on(["GET", "HEAD"], "/m/:id{[0-9A-Za-z]{8}}", async (c) => {
 
   if (c.req.query("dl") === "1") {
     const ext = extFromVideoMime(row.mime);
-    headers.set("Content-Disposition", `attachment; filename="video-${id}.${ext}"`);
+    headers.set("Content-Disposition", `attachment; filename="${mime.startsWith("image/") ? "photo" : "video"}-${id}.${ext}"`);
   } else {
     headers.set("Content-Disposition", "inline");
   }

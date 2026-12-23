@@ -36,8 +36,9 @@ ${opts.installable ? APP_HEAD : ""}
   }
 }
 *{box-sizing:border-box}
-html,body{height:100%;margin:0}
+html{height:100%}
 body{
+  margin:0;min-height:100%;
   font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans","Noto Sans CJK SC","Noto Sans CJK JP","Noto Sans CJK KR","PingFang SC","Hiragino Sans","Microsoft YaHei","Yu Gothic","Malgun Gothic",sans-serif;
   background:var(--bg);color:var(--fg);
   display:flex;align-items:center;justify-content:center;padding:20px;line-height:1.5;

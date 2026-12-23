@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -48,7 +48,6 @@ pub enum PrepStrategy {
     RemuxMp4,
     RemuxWebm,
     TranscodeMp4,
-    DirectUpload,
 }
 
 #[derive(Debug, Clone)]
@@ -85,7 +84,6 @@ struct FfprobeStream {
 pub(crate) fn select_prep_strategy(
     vcodec: Option<&str>,
     acodec: Option<&str>,
-    ext: &str,
 ) -> (bool, PrepStrategy) {
     let is_h264_ok = vcodec == Some("h264") && matches!(acodec, None | Some("aac") | Some("mp3"));
     let is_webm_ok = matches!(vcodec, Some("vp9") | Some("av1") | Some("vp8"))
@@ -94,11 +92,7 @@ pub(crate) fn select_prep_strategy(
     if is_h264_ok {
         (true, PrepStrategy::RemuxMp4)
     } else if is_webm_ok {
-        if ext.eq_ignore_ascii_case("webm") {
-            (true, PrepStrategy::DirectUpload)
-        } else {
-            (true, PrepStrategy::RemuxWebm)
-        }
+        (true, PrepStrategy::RemuxWebm)
     } else {
         (false, PrepStrategy::TranscodeMp4)
     }
@@ -151,13 +145,7 @@ pub async fn probe_video(path: &Path) -> Result<VideoProbe> {
 
     let vcodec = vstream.and_then(|s| s.codec_name.clone()).map(|s| s.to_lowercase());
     let acodec = astream.and_then(|s| s.codec_name.clone()).map(|s| s.to_lowercase());
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-
-    let (browser_friendly, strategy) = select_prep_strategy(vcodec.as_deref(), acodec.as_deref(), &ext);
+    let (browser_friendly, strategy) = select_prep_strategy(vcodec.as_deref(), acodec.as_deref());
 
     Ok(VideoProbe {
         duration_s,
@@ -172,6 +160,16 @@ pub async fn probe_video(path: &Path) -> Result<VideoProbe> {
 
 pub fn temp_media_dir() -> PathBuf {
     cache_dir().join("tmp")
+}
+
+/// Names a temp file. The counter keeps two files made in the same millisecond apart.
+pub fn unique_stamp() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("{ms}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 pub fn cleanup_temp_file(path: Option<&PathBuf>) {
@@ -203,10 +201,7 @@ pub fn cleanup_orphaned_temp_files(active: &[crate::upload::ResumeState]) {
 pub async fn extract_thumbnail(path: &Path, duration_s: Option<f64>) -> Result<PathBuf> {
     let dir = temp_media_dir();
     tokio::fs::create_dir_all(&dir).await?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
+    let stamp = unique_stamp();
     let out_path = dir.join(format!("thumb-{stamp}.jpg"));
 
     let seek = if duration_s.unwrap_or(0.0) >= 1.5 {
@@ -252,6 +247,13 @@ pub struct PreparedVideo {
     pub is_temp: bool,
 }
 
+/// Drops location, camera, author, dates and data tracks. The container uses the same options
+/// (`worker/src/lib/downloader.ts`).
+const STRIP_METADATA: [&str; 10] = [
+    "-map_metadata", "-1", "-map_chapters", "-1", "-write_tmcd", "0", "-fflags", "+bitexact", "-movflags", "+faststart",
+];
+
+/// Always writes a new file, because the original can hold metadata.
 pub async fn prepare_video_for_upload(
     input: &Path,
     probe: &VideoProbe,
@@ -262,10 +264,7 @@ pub async fn prepare_video_for_upload(
 ) -> Result<PreparedVideo> {
     let dir = temp_media_dir();
     tokio::fs::create_dir_all(&dir).await?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
+    let stamp = unique_stamp();
 
     if let Some(target_max) = compress_to_bytes {
         let dur = probe.duration_s.unwrap_or(10.0);
@@ -295,11 +294,8 @@ pub async fn prepare_video_for_upload(
             "aac".to_string(),
             "-b:a".to_string(),
             abit,
-            "-movflags".to_string(),
-            "+faststart".to_string(),
             "-progress".to_string(),
             "pipe:1".to_string(),
-            out.display().to_string(),
         ];
         run_ffmpeg_with_progress(&args, &out, probe.duration_s, progress_tx, cancel).await?;
         return Ok(PreparedVideo {
@@ -310,11 +306,6 @@ pub async fn prepare_video_for_upload(
     }
 
     match probe.strategy {
-        PrepStrategy::DirectUpload => Ok(PreparedVideo {
-            upload_path: input.to_path_buf(),
-            mime: crate::classify::mime_for_path(input).to_string(),
-            is_temp: false,
-        }),
         PrepStrategy::RemuxMp4 => {
             let out = dir.join(format!("faststart-{stamp}.mp4"));
             let args = vec![
@@ -323,11 +314,8 @@ pub async fn prepare_video_for_upload(
                 input.display().to_string(),
                 "-c".into(),
                 "copy".into(),
-                "-movflags".into(),
-                "+faststart".into(),
                 "-progress".into(),
                 "pipe:1".into(),
-                out.display().to_string(),
             ];
             run_ffmpeg_with_progress(&args, &out, probe.duration_s, progress_tx, cancel).await?;
             Ok(PreparedVideo {
@@ -346,7 +334,6 @@ pub async fn prepare_video_for_upload(
                 "copy".into(),
                 "-progress".into(),
                 "pipe:1".into(),
-                out.display().to_string(),
             ];
             run_ffmpeg_with_progress(&args, &out, probe.duration_s, progress_tx, cancel).await?;
             Ok(PreparedVideo {
@@ -357,10 +344,22 @@ pub async fn prepare_video_for_upload(
         }
         PrepStrategy::TranscodeMp4 => {
             if !convert_if_needed {
+                let ext = input.extension().and_then(|e| e.to_str()).unwrap_or("mp4").to_ascii_lowercase();
+                let out = dir.join(format!("copy-{stamp}.{ext}"));
+                let args = vec![
+                    "-y".into(),
+                    "-i".into(),
+                    input.display().to_string(),
+                    "-c".into(),
+                    "copy".into(),
+                    "-progress".into(),
+                    "pipe:1".into(),
+                ];
+                run_ffmpeg_with_progress(&args, &out, probe.duration_s, progress_tx, cancel).await?;
                 return Ok(PreparedVideo {
-                    upload_path: input.to_path_buf(),
+                    upload_path: out,
                     mime: crate::classify::mime_for_path(input).to_string(),
-                    is_temp: false,
+                    is_temp: true,
                 });
             }
             let out = dir.join(format!("converted-{stamp}.mp4"));
@@ -378,11 +377,8 @@ pub async fn prepare_video_for_upload(
                 "aac".into(),
                 "-b:a".into(),
                 "160k".into(),
-                "-movflags".into(),
-                "+faststart".into(),
                 "-progress".into(),
                 "pipe:1".into(),
-                out.display().to_string(),
             ];
             run_ffmpeg_with_progress(&args, &out, probe.duration_s, progress_tx, cancel).await?;
             Ok(PreparedVideo {
@@ -407,6 +403,8 @@ async fn run_ffmpeg_with_progress(
 
     let mut child = Command::new("ffmpeg")
         .args(args)
+        .args(STRIP_METADATA)
+        .arg(out_path)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -474,21 +472,56 @@ mod tests {
     #[test]
     fn selects_expected_prep_strategies() {
         assert_eq!(
-            select_prep_strategy(Some("h264"), Some("aac"), "mov"),
+            select_prep_strategy(Some("h264"), Some("aac")),
             (true, PrepStrategy::RemuxMp4)
         );
         assert_eq!(
-            select_prep_strategy(Some("vp9"), Some("opus"), "webm"),
-            (true, PrepStrategy::DirectUpload)
-        );
-        assert_eq!(
-            select_prep_strategy(Some("av1"), Some("opus"), "mkv"),
+            select_prep_strategy(Some("vp9"), Some("opus")),
             (true, PrepStrategy::RemuxWebm)
         );
         assert_eq!(
-            select_prep_strategy(Some("hevc"), Some("aac"), "mp4"),
+            select_prep_strategy(Some("av1"), Some("opus")),
+            (true, PrepStrategy::RemuxWebm)
+        );
+        assert_eq!(
+            select_prep_strategy(Some("hevc"), Some("aac")),
             (false, PrepStrategy::TranscodeMp4)
         );
+    }
+
+    #[tokio::test]
+    async fn prepared_videos_carry_no_metadata() {
+        let dir = std::env::temp_dir().join(format!("cfshare-test-{}-meta", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, codec, convert) in [("a.mov", "libx264", true), ("b.webm", "libvpx", true), ("c.mov", "mpeg4", false)] {
+            let input = dir.join(name);
+            let made = Command::new("ffmpeg")
+                .args(["-y", "-f", "lavfi", "-i", "testsrc=duration=1:size=64x64:rate=10", "-c:v", codec])
+                .args(["-pix_fmt", "yuv420p", "-timecode", "10:20:30:00", "-metadata", "location=+10.7769+106.7009/"])
+                .args(["-metadata", "artist=SECRET", "-metadata", "creation_time=2024-05-06T07:08:09Z"])
+                .args(["-metadata:s:v", "handler_name=SECRET"])
+                .arg(&input)
+                .output()
+                .await
+                .unwrap();
+            assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+            let has = |path: &Path, text: &[u8]| std::fs::read(path).unwrap().windows(text.len()).any(|w| w == text);
+            assert!(has(&input, b"SECRET"));
+
+            let probe = probe_video(&input).await.unwrap();
+            let out = prepare_video_for_upload(&input, &probe, convert, None, None, None).await.unwrap();
+            assert!(out.is_temp);
+            assert!(!has(&out.upload_path, b"SECRET") && !has(&out.upload_path, b"+10.7769"), "{name}");
+            let tags = Command::new("ffprobe")
+                .args(["-v", "error", "-show_entries", "stream=codec_type:stream_tags:format_tags"])
+                .arg(&out.upload_path)
+                .output()
+                .await
+                .unwrap();
+            let tags = String::from_utf8_lossy(&tags.stdout).to_lowercase();
+            assert!(!tags.contains("creation_time") && !tags.contains("timecode") && !tags.contains("=data"), "{tags}");
+            std::fs::remove_file(&out.upload_path).unwrap();
+        }
     }
 
     #[test]

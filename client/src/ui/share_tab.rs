@@ -1,7 +1,8 @@
 use crate::api::ScanReport;
-use crate::classify::{StagedInput, classify_input, classify_paths, mime_for_path};
+use crate::classify::{StagedInput, classify_input, classify_paths, is_downloadable_url, mime_for_path};
+use crate::fetch::{FetchParams, FetchStep, FetchedLink, get_video_link};
 use crate::media::{
-    PrepStrategy, VideoProbe, cleanup_temp_file, extract_thumbnail, prepare_video_for_upload,
+    PrepStrategy, PreparedVideo, VideoProbe, cleanup_temp_file, extract_thumbnail, prepare_video_for_upload,
     probe_video,
 };
 use crate::qr::{
@@ -97,6 +98,8 @@ pub struct ShareTab {
     stage_error: Option<String>,
     busy_label: Option<String>,
     active_upload: Option<ActiveUpload>,
+    /// What is happening to the YouTube/Facebook link being fetched.
+    active_download: Option<FetchStep>,
     result_card: Option<ShareResultCard>,
     scan_card: Option<ScanCard>,
     resumable: Vec<ResumeState>,
@@ -111,7 +114,7 @@ impl ShareTab {
     ) -> Self {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Drop a video, or paste a URL / file path / any text (Ctrl+V)…")
+                .placeholder("Drop a video, or paste a URL, YouTube / Facebook link, file path or any text (Ctrl+V)…")
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
         });
@@ -140,7 +143,9 @@ impl ShareTab {
                     if *shift || this.active_upload.is_some() || this.busy_label.is_some() {
                         return;
                     }
-                    if this.staged_url.is_some() || this.staged_text.is_some() {
+                    if this.staged_url.as_deref().is_some_and(is_downloadable_url) {
+                        this.fetch_staged_video(cx);
+                    } else if this.staged_url.is_some() || this.staged_text.is_some() {
                         this.shorten_staged(cx);
                     } else if this.staged_video.is_some() {
                         this.start_video_upload(false, cx);
@@ -179,6 +184,7 @@ impl ShareTab {
             stage_error: None,
             busy_label: None,
             active_upload: None,
+            active_download: None,
             result_card: None,
             scan_card: None,
             resumable,
@@ -192,7 +198,7 @@ impl ShareTab {
     }
 
     pub fn has_active_upload(&self) -> bool {
-        self.active_upload.is_some()
+        self.active_upload.is_some() || self.active_download.is_some_and(FetchStep::on_this_pc)
     }
 
     pub fn stage_external_input(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -464,6 +470,106 @@ impl ShareTab {
         .detach();
     }
 
+    /// Same job as the phone's Add page, but this PC takes over when Cloudflare cannot get the video.
+    fn fetch_staged_video(&mut self, cx: &mut Context<Self>) {
+        if self.active_download.is_some() {
+            return;
+        }
+        let Some(url) = self.staged_url.clone() else {
+            return;
+        };
+        let api = match self.shared.read(cx).api_client() {
+            Ok(a) => a,
+            Err(e) => {
+                self.stage_error = Some(e.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let config = &self.shared.read(cx).config;
+        let params = FetchParams {
+            api,
+            url: url.clone(),
+            ttl_hours: self.current_ttl_hours(),
+            max_bytes: config.max_upload_bytes,
+            parallel_parts: config.parallel_parts,
+            ytdlp: "yt-dlp".into(),
+        };
+        let theme = self.qr_theme(cx);
+        self.active_download = Some(FetchStep::CloudFetching);
+        self.stage_error = None;
+        cx.notify();
+
+        let (step_tx, mut step_rx) = futures::channel::mpsc::unbounded::<FetchStep>();
+        let rx = spawn_tokio(async move {
+            let link = get_video_link(params, move |step| {
+                let _ = step_tx.unbounded_send(step);
+            })
+            .await?;
+            let (FetchedLink::Video(short_url) | FetchedLink::Short { url: short_url, .. }) = &link;
+            let qr_png = encode_qr_png_themed(short_url, theme)?;
+            Ok::<_, anyhow::Error>((link, qr_png))
+        });
+
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            // Ends when the job ends, because that drops the sender.
+            while let Some(step) = step_rx.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.active_download = Some(step);
+                    cx.notify();
+                });
+            }
+            let Ok(res) = rx.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.active_download = None;
+                // A failed upload from this PC can be resumed; a finished one must leave the list.
+                this.resumable = load_resumable_uploads();
+                match res {
+                    Ok((link, qr_png)) => {
+                        let (kind, short_url, title, notice) = match link {
+                            FetchedLink::Video(url) => {
+                                (ShareSuccessKind::Video, url, "Video link ready", "Video URL copied to clipboard")
+                            }
+                            FetchedLink::Short { url, reason } => {
+                                this.stage_error = Some(format!(
+                                    "Could not get the video, so the short link opens the original page. {reason}"
+                                ));
+                                (
+                                    ShareSuccessKind::ShortLink,
+                                    url,
+                                    "Short link ready, without the video",
+                                    "Short URL copied to clipboard",
+                                )
+                            }
+                        };
+                        cx.write_to_clipboard(ClipboardItem::new_string(short_url.clone()));
+                        send_notification(title, &short_url);
+                        this.result_card = Some(ShareResultCard {
+                            kind,
+                            url: short_url,
+                            qr_img: png_to_gpui_image(qr_png.clone()),
+                            qr_png,
+                            notice: Some(notice.into()),
+                        });
+                        // Something else may be staged by now.
+                        if this.staged_url.as_ref() == Some(&url) {
+                            this.staged_url = None;
+                        }
+                        cx.emit(AppNotify::ShareSucceeded);
+                    }
+                    Err(e) => {
+                        let msg = format!("Could not get the video: {e:#}");
+                        send_notification("Video download failed", &msg);
+                        this.stage_error = Some(msg);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn generate_original_qr(&mut self, cx: &mut Context<Self>) {
         let Some((payload, is_text)) = self.staged_payload() else {
             return;
@@ -597,6 +703,13 @@ impl ShareTab {
         let has_ffmpeg = state_read.ffmpeg.available();
         let ttl = self.current_ttl_hours();
 
+        if !has_ffmpeg {
+            self.stage_error =
+                Some("Install ffmpeg and restart cfshare. It removes the location and camera details before the upload.".into());
+            cx.notify();
+            return;
+        }
+
         let compress = compress_override;
         if staged_ref.size > max_bytes && !compress {
             self.stage_error = Some(format!(
@@ -626,11 +739,7 @@ impl ShareTab {
                 total_bytes: staged.size,
                 speed_bps: 0.0,
                 eta_secs: 0,
-                status_label: if has_ffmpeg {
-                    "Preparing video with ffmpeg…".into()
-                } else {
-                    "Starting upload…".into()
-                },
+                status_label: "Preparing video with ffmpeg…".into(),
             },
             cancel: cancel.clone(),
         });
@@ -639,47 +748,44 @@ impl ShareTab {
         let theme = self.qr_theme(cx);
         crate::runtime::tokio_handle().spawn(async move {
             let result = async {
-                let mut upload_path = staged.path.clone();
-                let mut mime = staged.mime.clone();
-                let mut is_temp = false;
-                let duration_s = staged.probe.as_ref().and_then(|p| p.duration_s);
+                let probe = match staged.probe {
+                    Some(probe) => probe,
+                    None => probe_video(&staged.path).await?,
+                };
+                let duration_s = probe.duration_s;
 
-                if has_ffmpeg && let Some(probe) = staged.probe.as_ref() {
-                        let (ff_tx, mut ff_rx) = mpsc::unbounded_channel::<f32>();
-                        let ff_ui_tx = ui_prog_tx.clone();
-                        let total_for_ff = staged.size;
-                        let label = if compress {
-                            "Compressing video to fit limit…"
-                        } else if probe.strategy == PrepStrategy::TranscodeMp4 && staged.convert_for_browsers {
-                            "Converting video for browsers…"
-                        } else {
-                            "Remuxing faststart MP4…"
-                        };
-                        let ff_fwd = tokio::spawn(async move {
-                            while let Some(pct) = ff_rx.recv().await {
-                                let _ = ff_ui_tx.unbounded_send(UploadProgress {
-                                    bytes_sent: ((pct as f64) * (total_for_ff as f64)) as u64,
-                                    total_bytes: total_for_ff,
-                                    speed_bps: 0.0,
-                                    eta_secs: 0,
-                                    status_label: format!("{label} {:.0}%", pct * 100.0),
-                                });
-                            }
+                let (ff_tx, mut ff_rx) = mpsc::unbounded_channel::<f32>();
+                let ff_ui_tx = ui_prog_tx.clone();
+                let total_for_ff = staged.size;
+                let label = if compress {
+                    "Compressing video to fit limit…"
+                } else if probe.strategy == PrepStrategy::TranscodeMp4 && staged.convert_for_browsers {
+                    "Converting video for browsers…"
+                } else {
+                    "Removing location and camera details…"
+                };
+                let ff_fwd = tokio::spawn(async move {
+                    while let Some(pct) = ff_rx.recv().await {
+                        let _ = ff_ui_tx.unbounded_send(UploadProgress {
+                            bytes_sent: ((pct as f64) * (total_for_ff as f64)) as u64,
+                            total_bytes: total_for_ff,
+                            speed_bps: 0.0,
+                            eta_secs: 0,
+                            status_label: format!("{label} {:.0}%", pct * 100.0),
                         });
-                        let prep = prepare_video_for_upload(
-                            &staged.path,
-                            probe,
-                            staged.convert_for_browsers,
-                            compress.then_some(max_bytes),
-                            Some(ff_tx),
-                            Some(cancel_prep.as_ref()),
-                        )
-                        .await?;
-                        let _ = ff_fwd.await;
-                        upload_path = prep.upload_path;
-                        mime = prep.mime;
-                        is_temp = prep.is_temp;
-                }
+                    }
+                });
+                let prep = prepare_video_for_upload(
+                    &staged.path,
+                    &probe,
+                    staged.convert_for_browsers,
+                    compress.then_some(max_bytes),
+                    Some(ff_tx),
+                    Some(cancel_prep.as_ref()),
+                )
+                .await?;
+                let _ = ff_fwd.await;
+                let PreparedVideo { upload_path, mime, is_temp } = prep;
 
                 let final_size = file_size_and_mtime(&upload_path)?.0;
                 if final_size > max_bytes {
@@ -860,7 +966,9 @@ impl ShareTab {
     }
 
     fn render_resumable_banners(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex().gap_2().children(self.resumable.iter().map(|r| {
+        // The upload in progress has a resume entry too; resuming or discarding it now would break it.
+        let uploading = self.active_upload.is_some() || self.active_download == Some(FetchStep::PcUploading);
+        v_flex().gap_2().children(self.resumable.iter().filter(move |_| !uploading).map(|r| {
             let r_clone = r.clone();
             let id_del = r.id.clone();
             let total_parts = crate::upload::compute_parts(r.file_size, r.part_size).len();
@@ -985,6 +1093,8 @@ impl ShareTab {
 
         if let Some(url) = &self.staged_url {
             let busy = self.busy_label.is_some();
+            let downloadable = is_downloadable_url(url);
+            let shorten = Button::new("btn-shorten");
             return Some(
                 card_box(p)
                     .flex()
@@ -996,7 +1106,7 @@ impl ShareTab {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(pill_badge("URL READY", p.accent))
+                            .child(pill_badge(if downloadable { "VIDEO LINK" } else { "URL READY" }, p.accent))
                             .child(ttl_bar),
                     )
                     .child(
@@ -1015,11 +1125,22 @@ impl ShareTab {
                             .flex()
                             .flex_wrap()
                             .gap_2()
+                            .when(downloadable, |this| {
+                                this.child(
+                                    Button::new("btn-fetch-video")
+                                        .primary()
+                                        .label("Get video link")
+                                        .disabled(busy || self.active_download.is_some())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.fetch_staged_video(cx);
+                                        })),
+                                )
+                            })
                             .child(
-                                Button::new("btn-shorten")
-                                    .primary()
+                                if downloadable { shorten.outline() } else { shorten.primary() }
                                     .label(self.busy_label.clone().unwrap_or_else(|| "Shorten URL".into()))
-                                    .disabled(busy)
+                                    // While fetching, this would share the same video twice.
+                                    .disabled(busy || (downloadable && self.active_download.is_some()))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.shorten_staged(cx);
                                     })),
@@ -1066,17 +1187,13 @@ impl ShareTab {
                 let ac = pr.audio_codec.as_deref().unwrap_or("none");
                 format!("{} · {dur} · {res} · {vc}/{ac}", format_bytes(v.size))
             } else if !has_ffmpeg {
-                format!("{} · {} (ffmpeg not found — uploading as-is)", format_bytes(v.size), v.mime)
+                format!("{} · {} (install ffmpeg to upload)", format_bytes(v.size), v.mime)
             } else {
                 format!("{} · {}", format_bytes(v.size), v.mime)
             };
 
             let compat_badge = if !has_ffmpeg {
-                if v.mime == "video/mp4" || v.mime == "video/webm" {
-                    pill_badge("DIRECT UPLOAD", p.accent)
-                } else {
-                    pill_badge("MAY NOT PLAY IN BROWSERS", p.warn)
-                }
+                pill_badge("NEEDS FFMPEG", p.warn)
             } else if let Some(pr) = &v.probe {
                 if pr.browser_friendly {
                     pill_badge("FASTSTART READY", p.success)
@@ -1168,7 +1285,7 @@ impl ShareTab {
                                 Button::new("btn-upload-video")
                                     .primary()
                                     .label("Upload video")
-                                    .disabled(busy || over_limit)
+                                    .disabled(busy || over_limit || !has_ffmpeg)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.start_video_upload(false, cx);
                                     })),
@@ -1241,6 +1358,29 @@ impl ShareTab {
                             format!("{speed_mb:.2} MiB/s · ETA {}s", active.progress.eta_secs)
                         } else {
                             String::new()
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_active_download(&self, p: &Palette) -> Option<AnyElement> {
+        let step = self.active_download?;
+        Some(
+            card_box(p)
+                .border_color(p.accent.opacity(0.5))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(step.label()))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.muted)
+                        .child(if step.on_this_pc() {
+                            "This runs on your PC. Keep the app open until it is done."
+                        } else {
+                            "This runs on Cloudflare. If you close the app, find the video in the Shared tab later."
                         }),
                 )
                 .into_any_element(),
@@ -1597,6 +1737,7 @@ impl Render for ShareTab {
                                                             .max_w(px(340.))
                                                             .text_sm()
                                                             .child("Videos: mp4, mov, webm, mkv, m4v.")
+                                                            .child("YouTube and Facebook links: get the video, or shorten the URL.")
                                                             .child("Any other text (CJK too) shares as a note.")
                                                             .child("Enter shares, Shift+Enter adds a new line.")
                                                             .child(div().text_color(muted).child(
@@ -1655,6 +1796,7 @@ impl Render for ShareTab {
                     })
                     .when_some(self.render_staging_card(&p, cx), |this, card| this.child(card))
                     .when_some(self.render_active_upload(&p, cx), |this, card| this.child(card))
+                    .when_some(self.render_active_download(&p), |this, card| this.child(card))
                     .when_some(self.render_scan_card(&p, cx), |this, card| this.child(card))
                     .when_some(self.render_result_card(&p, cx), |this, card| this.child(card)),
             )

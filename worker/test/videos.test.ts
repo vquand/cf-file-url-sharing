@@ -1,6 +1,6 @@
-import { SELF } from "cloudflare:test";
+import { runDurableObjectAlarm, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const AUTH = { Authorization: "Bearer test-owner-token-1234567890" };
 
@@ -87,6 +87,7 @@ describe("M2 Video multipart & streaming", () => {
           { partNumber: r1.part_number, etag: r1.etag },
           { partNumber: r2.part_number, etag: r2.etag },
         ],
+        stripped: true,
       }),
     });
     expect(comp.status).toBe(200);
@@ -165,8 +166,46 @@ describe("M2 Video multipart & streaming", () => {
 
     const gonePage = await SELF.fetch(`http://example.com/${id}`);
     expect(gonePage.status).toBe(410);
-    expect(await gonePage.text()).toContain("This video expired");
+    expect(await gonePage.text()).toContain("This video or photo expired");
     expect((await SELF.fetch(`http://example.com/m/${id}`)).status).toBe(410);
+  });
+
+  it("keeps an upload private and queues the metadata removal unless the client did it", async () => {
+    const post = (path: string, body: unknown) =>
+      SELF.fetch(`http://example.com/api${path}`, { method: "POST", headers: AUTH, body: JSON.stringify(body) });
+    const { id } = await (await post("/videos", { filename: "a.mov", size: 5, ttl_hours: 2 })).json<{ id: string }>();
+    const put = await SELF.fetch(`http://example.com/api/videos/${id}/parts/1`, { method: "PUT", headers: AUTH, body: "video" });
+    const { etag } = await put.json<{ etag: string }>();
+    const stub = env.DOWNLOADER.getByName(id);
+    const done = await post(`/videos/${id}/complete`, { parts: [{ partNumber: 1, etag }] });
+    expect(done.status).toBe(202);
+    expect(await done.json()).toMatchObject({ processing: true });
+    expect((await SELF.fetch(`http://example.com/m/${id}`)).status).toBe(404);
+    // Tests have no container, so the job fails: the unprocessed file must go.
+    await runDurableObjectAlarm(stub);
+    await vi.waitFor(async () => expect(await env.VIDEOS.head(`v/${id}`)).toBeNull());
+    expect((await SELF.fetch(`http://example.com/m/${id}`)).status).toBe(404);
+  });
+
+  it("shares a photo with its own page and download name, and refuses SVG", async () => {
+    const post = (path: string, body: unknown) =>
+      SELF.fetch(`http://example.com/api${path}`, { method: "POST", headers: AUTH, body: JSON.stringify(body) });
+    expect((await post("/videos", { filename: "x.svg", size: 9, mime: "image/svg+xml" })).status).toBe(400);
+
+    const { id } = await (await post("/videos", { filename: "IMG_1.jpg", size: 5, mime: "image/jpeg" })).json<{ id: string }>();
+    const put = await SELF.fetch(`http://example.com/api/videos/${id}/parts/1`, { method: "PUT", headers: AUTH, body: "photo" });
+    const { etag } = await put.json<{ etag: string }>();
+    expect((await post(`/videos/${id}/complete`, { parts: [{ partNumber: 1, etag }] })).status).toBe(400);
+    expect((await post(`/videos/${id}/complete`, { parts: [{ partNumber: 1, etag }], stripped: true })).status).toBe(200);
+
+    const html = await (await SELF.fetch(`http://example.com/${id}`)).text();
+    expect(html).toContain(`<img src="/m/${id}"`);
+    expect(html).not.toContain("<video");
+    expect(html).not.toContain("IMG_1");
+    const file = await SELF.fetch(`http://example.com/m/${id}?dl=1`);
+    expect(file.headers.get("Content-Type")).toBe("image/jpeg");
+    expect(file.headers.get("Content-Disposition")).toBe(`attachment; filename="photo-${id}.jpg"`);
+    await file.arrayBuffer();
   });
 
   it("aborts in-progress upload cleanly", async () => {

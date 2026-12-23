@@ -8,8 +8,8 @@ Personal temporary URL shortener and video sharing tool backed by **Cloudflare W
 
 ```mermaid
 flowchart TD
-    phone["Phone web app<br/>paste a YouTube or Facebook link"]
-    desktop["Desktop app<br/>drop a video, paste a URL or text"]
+    phone["Phone web app<br/>pick a video or photo, paste a link"]
+    desktop["Desktop app<br/>drop a video, paste any link or text"]
     visitor["Anyone with the short link"]
 
     subgraph cf["Your Cloudflare account"]
@@ -28,7 +28,7 @@ flowchart TD
     visitor -->|"opens the short link"| worker
     worker <--> d1
     worker <--> r2
-    worker -->|"phone downloads only"| job
+    worker -->|"YouTube and Facebook links"| job
     job -->|"starts, then destroys"| container
     source -->|"video"| container
     container -->|"MP4 and thumbnail, through the Durable Object"| r2
@@ -36,14 +36,15 @@ flowchart TD
     cron -->|"clears expired items"| d1
 ```
 
-1. **You add something.** The desktop app uploads a video, URL or text. The phone web app sends a YouTube or Facebook link, and a container downloads the video for you.
+1. **You add something.** The desktop app shares a video, URL or text. The phone web app shares a video, photo or URL. Both the desktop app and the phone web app can send a YouTube or Facebook link, and a container downloads the video for you.
 2. **You get a short link.** It expires after 2, 12, 24 or 48 hours.
-3. **Someone opens it.** The Worker plays the video, shows the text, or checks the URL for malware and then redirects.
+3. **Someone opens it.** The Worker shows the video, photo or text, or checks the URL for malware and then redirects.
 4. **It expires.** The link stops working at once, and the next cron run deletes the files.
 
 ## Features
 
 - **Same-length links for everything:** Every shared URL and video uses an 8-character random base62 ID (`https://s.<subdomain>.workers.dev/Ab3dE9xQ`). Original filenames of uploaded videos never appear in URLs, R2 keys, or the public player page. Videos fetched from YouTube or Facebook show their title in chat previews.
+- **No personal metadata:** Location, camera, author and date details are removed from every photo and video. Photos are cleaned on the phone, phone videos and GIFs in a Cloudflare Container (Workers Paid) before their link works, and desktop videos on your PC before the upload. Data that a camera writes inside the picture stream itself is not touched.
 - **Text snippets:** Paste any text (multi-line, Chinese/Japanese/Korean, emoji) to get a short link to a plain read-only page with a copy button, or an offline QR that holds the text itself (UTF-8 ECI, up to about 2300 bytes, about 770 CJK characters).
 - **Configurable expiry:** `2h`, `12h`, `24h` (default), or `48h`. Expired links and videos return cute self-contained **Nimbus** 410/404 pages. A 15-minute cron cleans expired R2 objects and tombstones rows (purging tombstones after 30 days).
 - **Malicious URL protection + standalone scanner:**
@@ -52,10 +53,11 @@ flowchart TD
   - **Scan only** mode in the client checks any URL without creating a shortlink.
 - **In-browser video streaming (up to 500 MB default on Workers Paid):**
   - Client splits videos into 50 MiB chunks, uploads parts in parallel with retry + crash resume, and streams via HTTP `206 Partial Content` (`Range` requests) in a clean dark player page.
-  - Optional `ffmpeg`/`ffprobe` integration remuxes browser-friendly videos to `+faststart` MP4, offers conversion for incompatible codecs, generates thumbnails, and can compress oversized videos to fit.
-- **Add videos from a phone:** Open `/add` on your Worker, enter your `API_TOKEN` once, and paste a YouTube or Facebook link. A Cloudflare Container runs `yt-dlp`, stores the MP4 and a thumbnail in R2, and the page shows the short link. The home page (`/`) links to `/add` and lists your active videos, with copy and remove buttons, on devices where the token is saved. Tap the cloud there 5 times quickly to see your Cloudflare usage. Use **Add to Home Screen** or **Install app** in the browser to keep it as an app. Needs Workers Paid. YouTube can refuse a request ("Sign in to confirm you're not a bot"), and private videos cannot be fetched.
+  - `ffmpeg`/`ffprobe` removes metadata, remuxes browser-friendly videos to `+faststart` MP4, offers conversion for incompatible codecs, generates thumbnails, and can compress oversized videos to fit.
+- **Share from a phone:** Open your Worker's home page and tap **Add** to fetch a YouTube or Facebook video, upload a video or photo, or shorten a URL. Enter your `API_TOKEN` once. Photos are drawn again before upload, which removes their location data .
+- **YouTube and Facebook videos:** Paste a link. A Cloudflare Container runs `yt-dlp`, stores the MP4 and a thumbnail in R2, and the page shows the short link. The home page (`/`) lists everything you share, with copy and remove buttons, on devices where the token is saved. Tap the cloud there 5 times quickly to see your Cloudflare usage. Use **Add to Home Screen** or **Install app** in the browser to keep it as an app. Needs Workers Paid. YouTube can refuse Cloudflare's servers ("Sign in to confirm you're not a bot"). The job then tries again from the US and from Europe; if every try fails, the page offers to shorten the link instead. If Cloudflare fails, the desktop app tries `yt-dlp` on your PC and uploads the result; if that fails too, it shortens the link by itself. Private videos cannot be fetched.
 - **Native Rust `gpui` desktop client:**
-  - **Share tab:** Drop local videos (`mp4`, `mov`, `webm`, `mkv`, `m4v`), paste URLs or paths (`Ctrl+V`), generate offline or shortened QR codes (`Copy QR` / `Save PNG`).
+  - **Share tab:** Drop local videos (`mp4`, `mov`, `webm`, `mkv`, `m4v`), paste URLs or paths (`Ctrl+V`), get the video from a YouTube or Facebook link through the same Cloudflare job as `/add`, generate offline or shortened QR codes (`Copy QR` / `Save PNG`).
   - **Shared tab:** Active shares with 1s live countdowns, thumbnails/favicons, clickable scan reports, QR modal, and instant delete.
   - **Settings tab:** One-click Cloudflare setup/redeploy wizard driving `npx wrangler`, OS keyring token storage, plan-aware upload limits, and a usage dashboard with free-tier allowance ring gauges and month-end projections.
 
@@ -66,8 +68,9 @@ flowchart TD
 - Rust toolchain (`rustc` / `cargo`) + Vulkan ICD driver (e.g. `nvidia-utils`, `vulkan-radeon`, or `vulkan-intel`)
 - `nodejs` and `npm` (`sudo pacman -S nodejs npm`) for deploying/updating the Worker via `wrangler`
 - `docker` and `docker-buildx`, with the Docker daemon running (`sudo pacman -S docker docker-buildx`). `wrangler deploy` uses them to build the downloader image
-- Workers Paid, because the phone downloader uses Cloudflare Containers. On Workers Free, remove the `containers` block from `worker/wrangler.jsonc` before you deploy; everything except `/add` downloads still works
-- Optional: `ffmpeg` (`sudo pacman -S ffmpeg`) for video remuxing/transcoding/thumbnails
+- Workers Paid, because the phone downloader uses Cloudflare Containers. On Workers Free, remove the `containers` block from `worker/wrangler.jsonc` before you deploy; everything works except YouTube and Facebook downloads through Cloudflare, and video and GIF uploads from the phone
+- `ffmpeg` (`sudo pacman -S ffmpeg`) to share videos from the desktop app: it removes metadata, converts formats and makes thumbnails
+- Optional: `yt-dlp` and `deno` (`sudo pacman -S yt-dlp deno`) so that the desktop app can download a video itself when YouTube or Facebook refuses Cloudflare. This also needs `ffmpeg`
 - Optional: `wl-clipboard` (`sudo pacman -S wl-clipboard`) for system-wide QR image clipboard copy
 
 ## Quick Start

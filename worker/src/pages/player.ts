@@ -3,12 +3,14 @@ import type { ItemRow } from "../types";
 
 export function renderPlayerPage(row: Pick<ItemRow, "id" | "expires_at" | "has_thumb" | "mime" | "filename" | "target_url">, origin: string): string {
   const id = escapeHtml(row.id);
+  const isPhoto = row.mime?.startsWith("image/") ?? false;
+  const label = isPhoto ? "Shared photo" : "Shared video";
   const posterAttr = row.has_thumb === 1 ? ` poster="/t/${id}"` : "";
   // Only a video fetched from a public site shows its title; an uploaded file name stays private.
   const title = escapeHtml(
     row.target_url && row.filename
       ? Array.from(row.filename.replace(/\.mp4$/i, "")).slice(0, 100).join("")
-      : "Shared video",
+      : label,
   );
   // Chat apps need an absolute image URL.
   const previewTags =
@@ -23,13 +25,19 @@ export function renderPlayerPage(row: Pick<ItemRow, "id" | "expires_at" | "has_t
       : "";
   const mime = escapeHtml(row.mime ?? "video/mp4");
 
+  const media = isPhoto
+    ? `<img src="/m/${id}" alt="Shared photo">`
+    : `<video controls playsinline preload="metadata"${posterAttr}>
+    <source src="/m/${id}" type="${mime}">
+  </video>`;
+
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<title>Shared video</title>${previewTags}
+<title>${label}</title>${previewTags}
 <style>
 :root{
   --bg:#0b0e15;--panel:#131823;--border:#232b3e;--fg:#eef2ff;--muted:#93a0bd;--accent:#7c9cff;
@@ -61,20 +69,19 @@ video{
   max-width:100%;max-height:100%;width:100%;height:auto;max-height:calc(100vh - 84px);
   border-radius:12px;background:#000;outline:none;
 }
+img{max-width:100%;max-height:calc(100vh - 84px);border-radius:12px}
 </style>
 </head>
 <body>
 <header>
-  <div class="title"><span class="dot"></span><span>Shared video</span></div>
+  <div class="title"><span class="dot"></span><span>${label}</span></div>
   <div class="right">
     <span class="chip" id="exp-chip" data-exp="${row.expires_at}">expires soon</span>
     <a class="btn" href="/m/${id}?dl=1">Download</a>
   </div>
 </header>
 <main>
-  <video controls playsinline preload="metadata"${posterAttr}>
-    <source src="/m/${id}" type="${mime}">
-  </video>
+  ${media}
 </main>
 <script>
 (() => {
