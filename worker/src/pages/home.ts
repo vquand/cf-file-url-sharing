@@ -10,10 +10,10 @@ const UPGRADE_ICON = `<svg viewBox="0 0 32 32" width="44" height="44" fill="none
 </svg>`;
 
 /** A cloud with a key, between two arrows that swap it. */
-const TOKEN_ICON = `<svg viewBox="0 0 32 32" width="44" height="44" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+const TOKEN_ICON = `<svg viewBox="-8 0 48 32" width="66" height="44" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 <path d="M9 25a6 6 0 0 1-.8-11.9 8 8 0 0 1 15.4-1.6A6.8 6.8 0 0 1 23 25z" fill="#7c9cff" stroke="#3b5bdb" stroke-width="1.6"/>
 <g stroke="#fff" stroke-width="2"><circle cx="12" cy="18" r="2.7"/><path d="M14.7 18h7M21.7 18v2.6M18.6 18v2"/></g>
-<g style="stroke:var(--accent)" stroke-width="1.8"><path d="M22 3.5a8 8 0 0 1 7 6.5M29.8 6.8 29 10l-3-1.2"/><path d="M10 30.5a8 8 0 0 1-7-4M2.3 29.7 3 26.5l3.1 1"/></g>
+<g style="stroke:var(--accent)" stroke-width="2"><path id="swap" d="M-2.5 23a10 10 0 0 1 0-13M-6.4 10.7-2.5 10v4"/><use href="#swap" transform="rotate(180 16 16.5)"/></g>
 </svg>`;
 
 /** Public shell: the list is private, so the browser loads it with the saved owner token. */
@@ -25,7 +25,7 @@ export function renderHomePage(): string {
 body{flex-direction:column}
 main{margin:auto 0}
 footer{display:flex;align-items:center;gap:12px;padding-top:20px}
-footer button{display:flex;padding:8px;border:0;background:none;cursor:pointer}
+footer .btn{padding:6px 14px;background:var(--card)}
 footer #upgrade[hidden]{display:none}
 @media (prefers-reduced-motion:no-preference){.sparks path{animation:rise 1.6s ease-out infinite}.sparks path+path{animation-delay:.5s}}
 @keyframes rise{0%{translate:0 5px;opacity:0}40%{opacity:1}100%{translate:0 -2px;opacity:0}}
@@ -93,7 +93,7 @@ dialog .btn{width:100%;margin-top:16px}
   </dialog>
   <template id="trash"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></template>
 </main>
-<footer><button id="upgrade" type="button" title="Upgrade" aria-label="Upgrade" hidden>${UPGRADE_ICON}</button><button id="change-token" type="button" title="Change API token" aria-label="Change API token">${TOKEN_ICON}</button></footer>`,
+<footer><button class="btn btn-ghost" id="upgrade" type="button" title="Upgrade" aria-label="Upgrade" hidden>${UPGRADE_ICON}</button><button class="btn btn-ghost" id="change-token" type="button" title="Change API token" aria-label="Change API token">${TOKEN_ICON}</button></footer>`,
     script: `
 (() => {
   const list = document.getElementById("list");
