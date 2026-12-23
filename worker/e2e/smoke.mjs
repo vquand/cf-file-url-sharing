@@ -85,9 +85,17 @@ try {
   assert.equal(await savedToken(), TOKEN);
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/token.png` });
   await page.click("#token-cancel");
-  await page.evaluate(() => { window.beforeRefresh = true; });
-  await page.click("#refresh");
-  await page.waitForFunction(() => !window.beforeRefresh && document.querySelector("#list li"));
+  // Only the installed app shows the Upgrade button, because browsers have their own reload.
+  assert.equal(await page.isVisible("#upgrade"), false);
+  const app = await browser.newPage({ viewport: { width: 390, height: 780 } });
+  await app.addInitScript(() => Object.defineProperty(navigator, "standalone", { value: true }));
+  await app.goto(BASE);
+  await app.evaluate((t) => localStorage.setItem("cfshare_token", t), TOKEN);
+  if (process.env.SHOT_DIR) await app.screenshot({ path: `${process.env.SHOT_DIR}/app.png` });
+  await app.evaluate(() => { window.beforeUpgrade = true; });
+  await app.click("#upgrade");
+  await app.waitForFunction(() => !window.beforeUpgrade && document.querySelector("#list li"));
+  await app.close();
   const share = async (label, act) => {
     await page.goto(BASE);
     await page.click("#add summary");
