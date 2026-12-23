@@ -28,9 +28,9 @@ type Phase = "fetching" | "downloading" | "cleaning";
 
 const RAW_FILE = "/tmp/v.mp4";
 const CLEAN_FILE = "/tmp/clean";
-/** Copies one video and one audio track and drops location, camera, author, dates and data tracks. */
+/** Drops location, camera, author, dates and data tracks. Subtitles go too: drones write their position there. */
 const STRIP_METADATA = [
-  "-map_metadata", "-1", "-map_chapters", "-1", "-write_tmcd", "0", "-fflags", "+bitexact", "-movflags", "+faststart",
+  "-sn", "-map_metadata", "-1", "-map_chapters", "-1", "-write_tmcd", "0", "-fflags", "+bitexact", "-movflags", "+faststart",
 ];
 /** A copied GIF keeps its comments. One palette per frame keeps the colors. */
 const REDRAW_GIF = [
@@ -160,7 +160,7 @@ export class Downloader extends DurableObject<Env> {
     );
     if (strip.exitCode !== 0) {
       logError("strip_failed", strip.stderr.slice(0, 500), { id: job.id });
-      throw new Error("Its location and camera details could not be removed, so it was not shared.");
+      throw new Error("The location and camera details of this video type cannot be removed, so it was not added. Try MP4 or MOV (H.264 or HEVC).");
     }
     const size = await this.fileSize(container, cleanFile, signal);
     if (!size) throw new Error("The video is empty");
@@ -203,7 +203,13 @@ export class Downloader extends DurableObject<Env> {
     if (saved.exitCode !== 0 || (await this.fileSize(container, RAW_FILE, signal)) !== file.size) {
       throw new Error("The upload could not be processed. Try again.");
     }
-    return { mime: file.httpMetadata?.contentType ?? "video/mp4" };
+    const row = await this.env.DB.prepare("SELECT filename, mime FROM items WHERE id = ?")
+      .bind(id)
+      .first<{ filename: string | null; mime: string | null }>();
+    const mime = row?.mime ?? "video/mp4";
+    // MOV, AVI and other types become MP4, so the name must say so too.
+    const isMp4 = mime === "video/mp4" || mime === "video/quicktime";
+    return { mime, filename: isMp4 ? row?.filename?.replace(/(\.\w{2,4})?$/, ".mp4") : undefined };
   }
 
   private async fileSize(container: Container, path: string, signal: AbortSignal): Promise<number> {

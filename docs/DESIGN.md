@@ -18,12 +18,14 @@ Personal temporary URL shortener and video sharing service backed by Cloudflare 
 - **Client Tabs**:
   1. **Share** (default): Drop zone (`ExternalPaths`) + text input + `Ctrl+V`, auto-classification, YouTube/Facebook links fetched with `POST /api/downloads` (if that job fails: local `yt-dlp` plus a normal upload, then a short link) or shortened, staging card with TTL select, QR code (copy/save PNG), required `ffmpeg`/`ffprobe` metadata removal, faststart remux/transcode & thumbnailing, parallel resumable multipart upload.
   2. **Shared**: Live active list from `/api/items` with thumbnails/favicons, 1s live countdowns, scan badges, view counts, copy/QR/open/delete actions.
-  3. **Settings**: Connection settings, Wrangler setup/redeploy wizard with live log panel, plan-aware limits, and sophisticated usage dashboard (ring gauges, projections, overage estimate, live storage strip).
+  3. **Clipboard**: Private entries from `/api/clips`; add by typing, `Ctrl+V`, drop or file picker, click to copy, hold for the menu, swipe in edit mode to remove.
+  4. **Settings**: Connection settings, Wrangler setup/redeploy wizard with live log panel, plan-aware limits, and sophisticated usage dashboard (ring gauges, projections, overage estimate, live storage strip).
 
 ## Data Model (`items` table in D1)
 - `id TEXT PRIMARY KEY` (8-char base62)
 - `kind TEXT CHECK (kind IN ('url','video','text'))` (`text` added in `0002_text_kind.sql`, body in `text_body`, max 100 000 UTF-8 bytes)
 - `status TEXT CHECK (status IN ('uploading','active','expired'))`
+- `private INTEGER` (added in `0003_private_items.sql`): 1 for a clipboard entry. Every public route and `/api/items` selects `private = 0`; only `/api/clips` returns these rows, for 24 hours. Files use kind `video` with any `mime`. Sharing one copies the R2 object to a new public item, and a file that is not a photo or video is only ever served as a download, because HTML on this origin could read the saved token
 - Photos (`jpg`, `png`, `webp`, `gif`) use kind `video` with an `image/*` `mime`, because installed desktop clients reject unknown kinds
 - `ttl_hours INTEGER NOT NULL DEFAULT 24`
 - `target_url`, `filename`, `mime`, `size`, `duration_s`, `has_thumb`, `upload_id`
@@ -33,4 +35,4 @@ Personal temporary URL shortener and video sharing service backed by Cloudflare 
 
 ## Routes Summary
 - Public: `GET /`, `GET /add` (`?share=upload` or `?share=url` for the other forms), `GET /:id`, `GET /api/resolve/:id`, `GET /m/:id`, `GET /t/:id`, `GET /s/:id/shot`
-- Owner (Bearer): `GET /api/health`, `POST /api/links`, `POST /api/texts`, `POST /api/scan`, `GET /api/scan/:uuid`, `GET /api/scan/:uuid/shot`, `POST /api/videos`, `PUT /api/videos/:id/parts/:n`, `POST /api/videos/:id/complete` (with `stripped: true` the file goes live at once; otherwise the `Downloader` container removes its metadata first, and `GET /api/downloads/:id` reports progress), `DELETE /api/videos/:id/upload`, `PUT /api/videos/:id/thumb`, `POST /api/downloads`, `GET /api/downloads/:id`, `GET /api/items`, `DELETE /api/items/:id`, `GET /api/usage`
+- Owner (Bearer): `GET /api/health`, `POST /api/links`, `POST /api/texts`, `POST /api/scan`, `GET /api/scan/:uuid`, `GET /api/scan/:uuid/shot`, `POST /api/videos`, `PUT /api/videos/:id/parts/:n`, `POST /api/videos/:id/complete` (with `stripped: true` the file goes live at once; otherwise the `Downloader` container removes its metadata first, and `GET /api/downloads/:id` reports progress), `DELETE /api/videos/:id/upload`, `PUT /api/videos/:id/thumb`, `POST /api/downloads`, `GET /api/downloads/:id`, `GET /api/clips`, `POST /api/clips`, `GET /api/clips/:id/file`, `POST /api/clips/:id/share` (clipboard files are uploaded through `/api/videos` with `private: true`), `GET /api/items`, `DELETE /api/items/:id`, `GET /api/usage`

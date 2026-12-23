@@ -161,6 +161,25 @@ pub struct CompleteVideoResponse {
     pub id: String,
     pub short_url: String,
     pub expires_at: i64,
+    /// The Worker is still removing metadata.
+    #[serde(default)]
+    pub processing: bool,
+}
+
+/// An entry of the private clipboard. Text and URLs have `text`; files have the other fields.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ClipDto {
+    pub id: String,
+    pub text: Option<String>,
+    pub filename: Option<String>,
+    pub mime: Option<String>,
+    pub size: Option<u64>,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ClipsResponse {
+    clips: Vec<ClipDto>,
 }
 
 #[allow(dead_code)]
@@ -323,10 +342,15 @@ impl ApiClient {
             .await?;
         let job: StartDownloadResponse = Self::check_json(res).await?;
 
+        self.wait_for_download(&job.id, on_phase).await
+    }
+
+    /// Waits until the Worker finishes a job: a fetched video, or an upload that it cleans.
+    pub async fn wait_for_download(&self, id: &str, on_phase: impl Fn(&str)) -> Result<String> {
         // The job runs on Cloudflare, so a short network loss here must not fail it.
         let mut failures = 0;
         loop {
-            match self.poll_download(&job.id).await {
+            match self.poll_download(id).await {
                 Ok(DownloadStatus::Done { short_url }) => return Ok(short_url),
                 Ok(DownloadStatus::Error { error, removed: true }) => return Err(anyhow!(error)),
                 Ok(DownloadStatus::Error { error, .. }) => return Err(DownloadFailed(error).into()),
@@ -470,15 +494,82 @@ impl ApiClient {
         id: &str,
         parts: Vec<CompletedPart>,
     ) -> Result<CompleteVideoResponse> {
+        self.complete_upload(id, parts, true).await
+    }
+
+    /// `stripped`: this PC already removed location, camera and author details.
+    pub async fn complete_upload(
+        &self,
+        id: &str,
+        parts: Vec<CompletedPart>,
+        stripped: bool,
+    ) -> Result<CompleteVideoResponse> {
         let res = self
             .http
             .post(format!("{}/api/videos/{id}/complete", self.base_url))
             .bearer_auth(&self.token)
-            .json(&serde_json::json!({ "parts": parts, "stripped": true }))
+            .json(&serde_json::json!({ "parts": parts, "stripped": stripped }))
             .timeout(Duration::from_secs(60))
             .send()
             .await?;
         Self::check_json(res).await
+    }
+
+    pub async fn list_clips(&self) -> Result<Vec<ClipDto>> {
+        let res = self
+            .http
+            .get(format!("{}/api/clips", self.base_url))
+            .bearer_auth(&self.token)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await?;
+        let data: ClipsResponse = Self::check_json(res).await?;
+        Ok(data.clips)
+    }
+
+    async fn post<T: for<'de> Deserialize<'de>>(&self, path: &str, body: serde_json::Value, timeout_s: u64) -> Result<T> {
+        let res = self
+            .http
+            .post(format!("{}/api{path}", self.base_url))
+            .bearer_auth(&self.token)
+            .json(&body)
+            .timeout(Duration::from_secs(timeout_s))
+            .send()
+            .await?;
+        Self::check_json(res).await
+    }
+
+    pub async fn add_clip_text(&self, text: &str) -> Result<()> {
+        let _: serde_json::Value = self.post("/clips", serde_json::json!({ "text": text }), 20).await?;
+        Ok(())
+    }
+
+    pub async fn init_clip(&self, filename: &str, size: u64, mime: &str) -> Result<InitVideoResponse> {
+        self.post(
+            "/videos",
+            serde_json::json!({ "filename": filename, "size": size, "mime": mime, "private": true }),
+            20,
+        )
+        .await
+    }
+
+    /// Adds a separate, public copy of a clipboard file to the shared items.
+    pub async fn share_clip_file(&self, id: &str) -> Result<CreateLinkResponse> {
+        self.post(&format!("/clips/{id}/share"), serde_json::json!({}), 300).await
+    }
+
+    pub async fn fetch_clip(&self, id: &str, mut on_chunk: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        let mut res = self
+            .http
+            .get(format!("{}/api/clips/{id}/file", self.base_url))
+            .bearer_auth(&self.token)
+            .send()
+            .await?
+            .error_for_status()?;
+        while let Some(chunk) = res.chunk().await? {
+            on_chunk(&chunk)?;
+        }
+        Ok(())
     }
 
     pub async fn abort_video_upload(&self, id: &str) -> Result<()> {

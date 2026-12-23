@@ -12,7 +12,7 @@ serde_json = "1"
 toml = "0.8"
 keyring = { version = "3.6", features = ["sync-secret-service"] }
 qrcode = "0.14"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico", "webp"] }
 notify-rust = "4"
 percent-encoding = "2"
 url = "2"
@@ -24,4 +24,5 @@ chrono = "0.4"
 rand = "0.9"
 
 [dev-dependencies]
+gpui-kit = { version = "0.12.0", features = ["test-support"] }
 rqrr = "0.10"

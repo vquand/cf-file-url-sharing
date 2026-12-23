@@ -12,7 +12,7 @@ import { renderNotFoundPage } from "../pages/notfound";
 import { renderPlayerPage } from "../pages/player";
 import { renderTextPage } from "../pages/text";
 import type { ItemRow, ScanReport } from "../types";
-import { extFromVideoMime } from "./videos";
+import { extFromVideoMime, isMedia } from "./videos";
 
 export const publicRoutes = new Hono<{ Bindings: Env }>();
 
@@ -47,7 +47,7 @@ publicRoutes.get("/api/resolve/:id", async (c) => {
     return c.json({ state: "notfound" });
   }
 
-  const row = await c.env.DB.prepare("SELECT * FROM items WHERE id = ?")
+  const row = await c.env.DB.prepare("SELECT * FROM items WHERE id = ? AND private = 0")
     .bind(id)
     .first<ItemRow>();
 
@@ -133,7 +133,7 @@ publicRoutes.get("/api/resolve/:id", async (c) => {
 publicRoutes.get("/s/:id{[0-9A-Za-z]{8}}/shot", async (c) => {
   const id = c.req.param("id");
   const row = await c.env.DB.prepare(
-    "SELECT status, expires_at, scan_uuid, scan_status FROM items WHERE id = ?",
+    "SELECT status, expires_at, scan_uuid, scan_status FROM items WHERE id = ? AND private = 0",
   )
     .bind(id)
     .first<Pick<ItemRow, "status" | "expires_at" | "scan_uuid" | "scan_status">>();
@@ -154,10 +154,10 @@ publicRoutes.get("/s/:id{[0-9A-Za-z]{8}}/shot", async (c) => {
 publicRoutes.on(["GET", "HEAD"], "/m/:id{[0-9A-Za-z]{8}}", async (c) => {
   const id = c.req.param("id");
   const row = await c.env.DB.prepare(
-    "SELECT id, kind, status, mime, size, expires_at FROM items WHERE id = ?",
+    "SELECT id, kind, status, filename, mime, size, expires_at FROM items WHERE id = ? AND private = 0",
   )
     .bind(id)
-    .first<Pick<ItemRow, "id" | "kind" | "status" | "mime" | "size" | "expires_at">>();
+    .first<Pick<ItemRow, "id" | "kind" | "status" | "filename" | "mime" | "size" | "expires_at">>();
 
   if (!row || row.status === "uploading" || row.kind !== "video") {
     return c.text("Not found", 404);
@@ -177,7 +177,7 @@ publicRoutes.on(["GET", "HEAD"], "/m/:id{[0-9A-Za-z]{8}}", async (c) => {
     }
     const headers = new Headers();
     head.writeHttpMetadata(headers);
-    headers.set("Content-Type", row.mime || "video/mp4");
+    headers.set("Content-Type", isMedia(row.mime) ? row.mime || "video/mp4" : "application/octet-stream");
     headers.set("ETag", head.httpEtag);
     headers.set("Accept-Ranges", "bytes");
     headers.set("X-Content-Type-Options", "nosniff");
@@ -232,7 +232,7 @@ publicRoutes.on(["GET", "HEAD"], "/m/:id{[0-9A-Za-z]{8}}", async (c) => {
 
   const headers = new Headers();
   obj.writeHttpMetadata(headers);
-  const mime = row.mime || "video/mp4";
+  const mime = isMedia(row.mime) ? row.mime || "video/mp4" : "application/octet-stream";
   headers.set("Content-Type", mime);
   headers.set("ETag", obj.httpEtag);
   headers.set("Accept-Ranges", "bytes");
@@ -240,7 +240,11 @@ publicRoutes.on(["GET", "HEAD"], "/m/:id{[0-9A-Za-z]{8}}", async (c) => {
   headers.set("X-Robots-Tag", "noindex");
   headers.set("Cache-Control", "private, max-age=300");
 
-  if (c.req.query("dl") === "1") {
+  if (!isMedia(row.mime)) {
+    // Never opened as a page: an HTML file here could read the owner's saved token.
+    const ext = /\.[a-z0-9]{1,8}$/i.exec(row.filename ?? "")?.[0] ?? "";
+    headers.set("Content-Disposition", `attachment; filename="file-${id}${ext}"`);
+  } else if (c.req.query("dl") === "1") {
     const ext = extFromVideoMime(row.mime);
     headers.set("Content-Disposition", `attachment; filename="${mime.startsWith("image/") ? "photo" : "video"}-${id}.${ext}"`);
   } else {
@@ -277,7 +281,7 @@ publicRoutes.on(["GET", "HEAD"], "/m/:id{[0-9A-Za-z]{8}}", async (c) => {
 publicRoutes.get("/t/:id{[0-9A-Za-z]{8}}", async (c) => {
   const id = c.req.param("id");
   const row = await c.env.DB.prepare(
-    "SELECT id, kind, status, has_thumb, expires_at FROM items WHERE id = ?",
+    "SELECT id, kind, status, has_thumb, expires_at FROM items WHERE id = ? AND private = 0",
   )
     .bind(id)
     .first<Pick<ItemRow, "id" | "kind" | "status" | "has_thumb" | "expires_at">>();
@@ -304,7 +308,7 @@ publicRoutes.get("/t/:id{[0-9A-Za-z]{8}}", async (c) => {
 
 publicRoutes.get("/:id{[0-9A-Za-z]{8}}", async (c) => {
   const id = c.req.param("id");
-  const row = await c.env.DB.prepare("SELECT * FROM items WHERE id = ?")
+  const row = await c.env.DB.prepare("SELECT * FROM items WHERE id = ? AND private = 0")
     .bind(id)
     .first<ItemRow>();
 

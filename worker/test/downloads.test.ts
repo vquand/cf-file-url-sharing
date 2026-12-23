@@ -149,7 +149,7 @@ describe("Video downloads", () => {
 
   it("shares nothing when the metadata cannot be removed", async () => {
     await runJob((cmd) => (cmd.includes("-map_metadata") ? { exitCode: 1 } : goodReply(cmd)));
-    expect((await poll(ID)).error).toContain("could not be removed");
+    expect((await poll(ID)).error).toContain("cannot be removed");
     expect(await env.VIDEOS.head(`v/${ID}`)).toBeNull();
   });
 

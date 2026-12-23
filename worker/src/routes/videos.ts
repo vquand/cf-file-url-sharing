@@ -4,6 +4,7 @@ import { logError, logInfo } from "../lib/headers";
 import { isValidId } from "../lib/id";
 import { parseTtlHours, ttlHoursToMs } from "../lib/ttl";
 import type { ItemRow } from "../types";
+import { CLIP_TTL_HOURS } from "./clips";
 import { insertWithUniqueId } from "./links";
 
 export const videosRoutes = new Hono<{ Bindings: Env }>();
@@ -44,6 +45,44 @@ function resolveVideoMime(filename: string, rawMime: unknown): string | null {
   return null;
 }
 
+/** False for a file copied from the clipboard, such as a PDF: it is only offered as a download. */
+export const isMedia = (mime: string | null) => mime === null || ALLOWED_MIMES.has(mime);
+
+const PLAIN_MIME = "application/octet-stream";
+
+/** The clipboard takes any file, except photo types whose location data cannot be removed. */
+function resolvePrivateMime(filename: string, rawMime: unknown): string | null {
+  let mime = typeof rawMime === "string" && /^[\w.+-]+\/[\w.+-]+$/.test(rawMime) ? rawMime.toLowerCase() : PLAIN_MIME;
+  // Some systems call a TypeScript file video/mp2t. The content check finds the real videos.
+  if (mime === "video/mp2t") mime = PLAIN_MIME;
+  // The container turns every other video type into a clean MP4.
+  if (mime.startsWith("video/") || /\.(avi|3gp|3g2|mts|m2ts|m2v|mpe?g|vob|ogv|wmv|flv)$/i.test(filename)) return "video/mp4";
+  if (/\.(hei[cf]|avif|tiff?|dng)$/i.test(filename) || (mime.startsWith("image/") && mime !== "image/svg+xml")) return null;
+  return mime;
+}
+
+const PHOTO_ERROR = "This photo type can hold location data that cannot be removed. Use a file that ends in .jpg or .png.";
+
+const SNIFF_BYTES = 189;
+
+/** Recognises a photo or video by its first bytes, because a name or type can be missing or wrong. */
+export function sniffMedia(head: Uint8Array): "photo" | "video" | null {
+  const text = String.fromCharCode(...head);
+  // MPEG-TS is a row of 188-byte packets that all start with G.
+  if (text[0] === "G" && text[188] === "G") return "video";
+  // Old QuickTime files.
+  if (/^\0...(moov|mdat|wide|free|skip)/s.test(text)) return "video";
+  if (text.slice(4, 8) === "ftyp") {
+    const brand = text.slice(8, 12);
+    // Audio and the photo types HEIC, AVIF and Canon RAW use the same container as MP4.
+    if (/^M4[ABP]/.test(brand)) return null;
+    return /^(he[ivxm]|mif|msf|avi|crx)/.test(brand) ? "photo" : "video";
+  }
+  if (/^(\x1aE\xdf\xa3|RIFF....AVI |0&\xb2u|FLV\x01|\0\0\x01[\xb3\xba])/s.test(text)) return "video";
+  // JPEG, PNG, GIF, WebP, TIFF and the RAW types built on it, Fujifilm RAW, JPEG XL, JPEG 2000.
+  return /^(\xff\xd8\xff|\x89PNG|GIF8|RIFF....WEBP|II(\*\0|RO|U\0)|MM\0\*|FUJIFILM|\xff\x0a|\0\0\0\x0c(JXL|jP) )/s.test(text) ? "photo" : null;
+}
+
 export function extFromVideoMime(mime: string | null): string {
   switch (mime) {
     case "video/quicktime":
@@ -72,6 +111,7 @@ videosRoutes.post("/videos", async (c) => {
     mime?: unknown;
     ttl_hours?: unknown;
     duration_s?: unknown;
+    private?: unknown;
   };
   try {
     body = await c.req.json();
@@ -97,12 +137,16 @@ videosRoutes.post("/videos", async (c) => {
     );
   }
 
-  const mime = resolveVideoMime(filename, body.mime);
+  const isPrivate = body.private === true;
+  const mime = resolveVideoMime(filename, body.mime) ?? (isPrivate ? resolvePrivateMime(filename, body.mime) : null);
+  if (!mime && isPrivate) {
+    return c.json({ error: PHOTO_ERROR }, 400);
+  }
   if (!mime) {
     return c.json({ error: "Unsupported format (allowed: mp4, mov, webm, mkv, m4v, jpg, png, webp, gif)" }, 400);
   }
 
-  const ttlHours = parseTtlHours(body.ttl_hours);
+  const ttlHours = isPrivate ? CLIP_TTL_HOURS : parseTtlHours(body.ttl_hours);
   if (ttlHours === null) {
     return c.json({ error: "ttl_hours must be 2, 12, 24, or 48" }, 400);
   }
@@ -122,10 +166,10 @@ videosRoutes.post("/videos", async (c) => {
     });
     try {
       await c.env.DB.prepare(
-        `INSERT INTO items (id, kind, status, ttl_hours, filename, mime, size, duration_s, upload_id, created_at, expires_at)
-         VALUES (?, 'video', 'uploading', ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO items (id, kind, status, ttl_hours, filename, mime, size, duration_s, upload_id, created_at, expires_at, private)
+         VALUES (?, 'video', 'uploading', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-        .bind(candidate, ttlHours, filename, mime, size, durationS, mpu.uploadId, now, staleExpiry)
+        .bind(candidate, ttlHours, filename, mime, size, durationS, mpu.uploadId, now, staleExpiry, isPrivate ? 1 : 0)
         .run();
       uploadId = mpu.uploadId;
     } catch (err) {
@@ -233,10 +277,10 @@ videosRoutes.post("/videos/:id/complete", async (c) => {
   parts.sort((a, b) => a.partNumber - b.partNumber);
 
   const row = await c.env.DB.prepare(
-    `SELECT id, kind, status, ttl_hours, upload_id, mime FROM items WHERE id = ?`,
+    `SELECT id, kind, status, ttl_hours, upload_id, mime, filename FROM items WHERE id = ?`,
   )
     .bind(id)
-    .first<Pick<ItemRow, "id" | "kind" | "status" | "ttl_hours" | "upload_id" | "mime">>();
+    .first<Pick<ItemRow, "id" | "kind" | "status" | "ttl_hours" | "upload_id" | "mime" | "filename">>();
 
   if (!row || row.kind !== "video") {
     return c.json({ error: "Not found" }, 404);
@@ -245,7 +289,8 @@ videosRoutes.post("/videos/:id/complete", async (c) => {
     return c.json({ error: "Upload is not active" }, 409);
   }
   // `stripped`: the client already removed location, camera and author details.
-  const stripped = body.stripped === true;
+  // Other clipboard files, such as a PDF, are stored unchanged.
+  let stripped = body.stripped === true || !/^(video\/|image\/(?!svg))/.test(row.mime ?? "video/");
   if (!stripped && row.mime?.startsWith("image/") && row.mime !== "image/gif") {
     return c.json({ error: "Remove the photo's metadata before uploading it" }, 400);
   }
@@ -270,6 +315,23 @@ videosRoutes.post("/videos/:id/complete", async (c) => {
       { error: `Uploaded size ${completedObj.size} exceeds maximum allowed ${maxUploadBytes} bytes` },
       413,
     );
+  }
+
+  // Only the clipboard accepts these types.
+  if (!isMedia(row.mime)) {
+    const head = await c.env.VIDEOS.get(`v/${id}`, { range: { offset: 0, length: SNIFF_BYTES } });
+    const media = head && sniffMedia(new Uint8Array(await head.arrayBuffer()));
+    if (media === "photo") {
+      await c.env.VIDEOS.delete(`v/${id}`);
+      await c.env.DB.prepare("DELETE FROM items WHERE id = ?").bind(id).run();
+      return c.json({ error: PHOTO_ERROR }, 400);
+    }
+    // Audio uses the same containers as video, and is stored unchanged.
+    const isAudio = row.mime?.startsWith("audio/") || /\.(m4[abpr]|mka|weba|wma)$/i.test(row.filename ?? "");
+    if (media === "video" && !isAudio) {
+      await c.env.DB.prepare("UPDATE items SET mime = 'video/mp4' WHERE id = ?").bind(id).run();
+      stripped = false;
+    }
   }
 
   const now = Date.now();

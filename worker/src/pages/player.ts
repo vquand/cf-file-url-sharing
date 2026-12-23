@@ -1,10 +1,12 @@
 import { escapeHtml } from "../lib/headers";
+import { isMedia } from "../routes/videos";
 import type { ItemRow } from "../types";
 
 export function renderPlayerPage(row: Pick<ItemRow, "id" | "expires_at" | "has_thumb" | "mime" | "filename" | "target_url">, origin: string): string {
   const id = escapeHtml(row.id);
-  const isPhoto = row.mime?.startsWith("image/") ?? false;
-  const label = isPhoto ? "Shared photo" : "Shared video";
+  const isFile = !isMedia(row.mime);
+  const isPhoto = !isFile && (row.mime?.startsWith("image/") ?? false);
+  const label = isFile ? "Shared file" : isPhoto ? "Shared photo" : "Shared video";
   const posterAttr = row.has_thumb === 1 ? ` poster="/t/${id}"` : "";
   // Only a video fetched from a public site shows its title; an uploaded file name stays private.
   const title = escapeHtml(
@@ -25,7 +27,9 @@ export function renderPlayerPage(row: Pick<ItemRow, "id" | "expires_at" | "has_t
       : "";
   const mime = escapeHtml(row.mime ?? "video/mp4");
 
-  const media = isPhoto
+  const media = isFile
+    ? "<p>Press Download to get this file.</p>"
+    : isPhoto
     ? `<img src="/m/${id}" alt="Shared photo">`
     : `<video controls playsinline preload="metadata"${posterAttr}>
     <source src="/m/${id}" type="${mime}">
