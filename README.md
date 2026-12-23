@@ -1,6 +1,45 @@
 # cf-file-url-sharing (`cfshare`)
 
-Personal temporary URL shortener and video sharing tool backed by **Cloudflare Workers + D1 + R2**, paired with a native **Rust (`gpui`)** desktop client for Arch Linux.
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
+Personal temporary URL shortener and video sharing tool backed by **Cloudflare Workers + D1 + R2**, with a native **Rust (`gpui`)** desktop client for Arch Linux and a web app for your phone.
+
+## How it works
+
+```mermaid
+flowchart TD
+    phone["Phone web app<br/>paste a YouTube or Facebook link"]
+    desktop["Desktop app<br/>drop a video, paste a URL or text"]
+    visitor["Anyone with the short link"]
+
+    subgraph cf["Your Cloudflare account"]
+        worker["Worker<br/>API and web pages"]
+        d1[("D1<br/>links, text, expiry times")]
+        r2[("R2<br/>videos and thumbnails")]
+        job["Durable Object<br/>one per download"]
+        container["Container<br/>yt-dlp and ffmpeg"]
+        cron["Cron, every 15 minutes"]
+    end
+
+    source["YouTube or Facebook"]
+
+    phone -->|"API token"| worker
+    desktop -->|"API token"| worker
+    visitor -->|"opens the short link"| worker
+    worker <--> d1
+    worker <--> r2
+    worker -->|"phone downloads only"| job
+    job -->|"starts, then destroys"| container
+    source -->|"video"| container
+    container -->|"MP4 and thumbnail, through the Durable Object"| r2
+    cron -->|"deletes expired videos"| r2
+    cron -->|"clears expired items"| d1
+```
+
+1. **You add something.** The desktop app uploads a video, URL or text. The phone web app sends a YouTube or Facebook link, and a container downloads the video for you.
+2. **You get a short link.** It expires after 2, 12, 24 or 48 hours.
+3. **Someone opens it.** The Worker plays the video, shows the text, or checks the URL for malware and then redirects.
+4. **It expires.** The link stops working at once, and the next cron run deletes the files.
 
 ## Features
 
@@ -14,7 +53,7 @@ Personal temporary URL shortener and video sharing tool backed by **Cloudflare W
 - **In-browser video streaming (up to 500 MB default on Workers Paid):**
   - Client splits videos into 50 MiB chunks, uploads parts in parallel with retry + crash resume, and streams via HTTP `206 Partial Content` (`Range` requests) in a clean dark player page.
   - Optional `ffmpeg`/`ffprobe` integration remuxes browser-friendly videos to `+faststart` MP4, offers conversion for incompatible codecs, generates thumbnails, and can compress oversized videos to fit.
-- **Add videos from a phone:** Open `/add` on your Worker, enter your `API_TOKEN` once, and paste a YouTube or Facebook link. A Cloudflare Container runs `yt-dlp`, stores the MP4 and a thumbnail in R2, and the page shows the short link. The home page (`/`) links to `/add` and lists your active videos, with copy and remove buttons, on devices where the token is saved. Tap the cloud there 5 times quickly to see your Cloudflare usage. Needs Workers Paid. YouTube can refuse a request ("Sign in to confirm you're not a bot"), and private videos cannot be fetched.
+- **Add videos from a phone:** Open `/add` on your Worker, enter your `API_TOKEN` once, and paste a YouTube or Facebook link. A Cloudflare Container runs `yt-dlp`, stores the MP4 and a thumbnail in R2, and the page shows the short link. The home page (`/`) links to `/add` and lists your active videos, with copy and remove buttons, on devices where the token is saved. Tap the cloud there 5 times quickly to see your Cloudflare usage. Use **Add to Home Screen** or **Install app** in the browser to keep it as an app. Needs Workers Paid. YouTube can refuse a request ("Sign in to confirm you're not a bot"), and private videos cannot be fetched.
 - **Native Rust `gpui` desktop client:**
   - **Share tab:** Drop local videos (`mp4`, `mov`, `webm`, `mkv`, `m4v`), paste URLs or paths (`Ctrl+V`), generate offline or shortened QR codes (`Copy QR` / `Save PNG`).
   - **Shared tab:** Active shares with 1s live countdowns, thumbnails/favicons, clickable scan reports, QR modal, and instant delete.
@@ -77,3 +116,7 @@ cargo run -p cfshare
 ```
 
 See [docs/DESIGN.md](docs/DESIGN.md) for architecture, schema, and API details.
+
+## License
+
+[MIT + NO CLAUDE (`MITNC-1.0`)](LICENSE), from [the-shop/mitnc](https://github.com/the-shop/mitnc): MIT-style permissions for everyone except Anthropic, PBC and its affiliates. This makes the project source-available, not OSI open source. Versions up to commit `eca7602` were released under GPL-3.0. Third-party dependencies keep their own licenses.
