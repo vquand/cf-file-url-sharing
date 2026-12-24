@@ -76,9 +76,9 @@ export const CLIPBOARD_BODY = `<main class="card" id="view-clipboard" hidden>
   <dialog id="clip-dialog" aria-labelledby="clip-title">
     <h2 id="clip-title">Add to clipboard</h2>
     <form id="clip-form">
-      <textarea id="clip-text" aria-label="Text or URL" placeholder="Type or paste text or a URL"></textarea>
+      <textarea id="clip-text" aria-label="Text, URL or picture" placeholder="Type text, or paste text, a URL or a picture"></textarea>
       <button class="btn btn-accent" id="clip-save">Save text</button>
-      <button class="btn btn-ghost" id="clip-paste" type="button">Paste from clipboard</button>
+      <button class="btn btn-ghost" id="clip-paste" type="button">Take latest clipboard entry</button>
       <label class="btn btn-ghost">Choose photos, videos or files<input id="clip-files" type="file" multiple></label>
       <p id="clip-status" role="status"></p>
       <button class="btn btn-ghost" id="clip-close" type="button">Close</button>

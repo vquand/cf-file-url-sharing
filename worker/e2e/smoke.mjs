@@ -167,6 +167,8 @@ try {
   await page.goto(BASE);
   await page.waitForSelector("#list li");
   assert.match(await page.textContent("#list"), /IMG_1\.jpg[\s\S]*from-phone/);
+  // A long list scrolls inside the card.
+  assert(await page.evaluate(() => { const l = document.querySelector("#list"); l.scrollTop = 1e4; return l.scrollTop > 0; }));
   // A page taller than the screen must still scroll to its top.
   await page.setViewportSize({ width: 390, height: 300 });
   assert((await page.evaluate(() => document.querySelector(".card").getBoundingClientRect().top)) >= 0);
@@ -282,6 +284,11 @@ try {
   await hold("beach.jpg");
   await clip.click("#menu-remove");
   await clip.waitForFunction(() => document.querySelectorAll(".clip").length === 2);
+  // The clipboard still holds the copied photo. Ctrl+V in the text box and the button both add it.
+  await add(() => clip.press("#clip-text", "Control+V"));
+  await clip.waitForFunction(() => document.querySelectorAll(".clip").length === 3);
+  await add(() => clip.click("#clip-paste"));
+  await clip.waitForFunction(() => document.querySelectorAll(".clip").length === 4);
   // The shared copy outlives its clipboard entry and shows in the Share view.
   await clip.click('#views [data-view="share"]');
   await clip.locator("#list li", { hasText: "report.pdf" }).waitFor();

@@ -49,7 +49,8 @@ footer #upgrade[hidden]{display:none}
 #add nav{display:grid;margin-top:8px;border:1px solid var(--border);border-radius:10px;overflow:hidden;text-align:left}
 #add nav a{padding:13px 14px;color:var(--fg);text-decoration:none}
 #add nav a+a{border-top:1px solid var(--border)}
-#list{list-style:none;margin:18px 0 0;padding:0;display:grid;gap:10px;text-align:left}
+/* About three rows. The next one shows partly, so it is clear that the list scrolls. */
+#list{list-style:none;margin:18px 0 0;padding:0 6px 0 0;display:grid;gap:10px;text-align:left;max-height:220px;overflow-y:auto;scrollbar-width:thin}
 #list li{display:flex;align-items:center;gap:10px;border-top:1px solid var(--border);padding-top:10px}
 #cloud{touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
 dialog{width:min(420px,calc(100vw - 32px));background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:18px;padding:22px}
