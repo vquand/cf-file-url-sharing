@@ -129,7 +129,7 @@ pub struct ClipTab {
 
 impl ClipTab {
     pub fn new(shared: Entity<SharedState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder("Type or paste text or a URL").auto_grow(1, 8));
+        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder("Type text, or paste text, a URL or a picture").auto_grow(1, 8));
         // Picks up entries added on the phone, and updates the time left.
         cx.spawn(async move |this, cx| {
             loop {
@@ -916,7 +916,7 @@ impl Render for ClipTab {
                                         .child(
                                             Button::new("clip-paste")
                                                 .outline()
-                                                .label("Paste from clipboard")
+                                                .label("Take latest clipboard entry")
                                                 .disabled(busy)
                                                 .on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
                                         )
