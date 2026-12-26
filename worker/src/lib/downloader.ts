@@ -12,9 +12,11 @@ export interface DownloadJob {
   region?: RetryRegion;
 }
 
-// YouTube and TikTok refuse some Cloudflare addresses. A jurisdiction is the only documented way to move the container.
+// YouTube and TikTok refuse some Cloudflare addresses. A jurisdiction is the only sure way to move the container.
 const RETRY_REGIONS = ["us", "eu"] as const;
-type RetryRegion = (typeof RETRY_REGIONS)[number];
+// TikTok is closed in some places, such as Hong Kong. The Southeast Asia hint is best effort: Cloudflare can ignore it.
+const TIKTOK_REGIONS = ["apac-se", ...RETRY_REGIONS] as const;
+type RetryRegion = (typeof TIKTOK_REGIONS)[number];
 
 class BlockedError extends Error {}
 
@@ -51,8 +53,18 @@ export function isDownloadableUrl(url: URL): boolean {
   return ALLOWED_HOSTS.some((host) => isOnSite(url, host));
 }
 
+function isTikTok(job: DownloadJob): boolean {
+  return !!job.url && isOnSite(new URL(job.url), "tiktok.com");
+}
+
+function nextRegion(job: DownloadJob): RetryRegion | undefined {
+  const regions: readonly RetryRegion[] = isTikTok(job) ? TIKTOK_REGIONS : RETRY_REGIONS;
+  return regions[job.region ? regions.indexOf(job.region) + 1 : 0];
+}
+
 function isBlocked(stderr: string): boolean {
-  return /confirm you.re not a bot|IP address is blocked/i.test(stderr);
+  // Where TikTok is closed, share links lead to a page such as /hk/about.
+  return /confirm you.re not a bot|IP address is blocked|Unsupported URL: \S+tiktok\.com\/[\w-]+\/about/i.test(stderr);
 }
 
 /** One instance (and one container) per download attempt, named by the item id. */
@@ -82,7 +94,9 @@ export class Downloader extends DurableObject<Env> {
   }
 
   inRegion(region: RetryRegion, id: string): Pick<DurableObjectStub<Downloader>, "enqueue" | "getPhase" | "getError"> {
-    return this.env.DOWNLOADER.jurisdiction(region).getByName(id);
+    if (region !== "apac-se") return this.env.DOWNLOADER.jurisdiction(region).getByName(id);
+    // The plain name belongs to the first object, which never moves.
+    return this.env.DOWNLOADER.getByName(`${id}-${region}`, { locationHint: region });
   }
 
   async alarm(): Promise<void> {
@@ -94,10 +108,8 @@ export class Downloader extends DurableObject<Env> {
     try {
       const status = await this.itemStatus(job.id);
       if (status === "uploading") {
-        // The first attempt runs near the owner. TikTok is closed in some places, such as Hong Kong, so skip it.
-        if (!job.region && job.url && isOnSite(new URL(job.url), "tiktok.com")) {
-          return await this.handOver(job, RETRY_REGIONS[0]);
-        }
+        // The first attempt runs near the owner, where TikTok can be closed.
+        if (!job.region && isTikTok(job)) return await this.handOver(job, TIKTOK_REGIONS[0]);
         await this.run(job);
       }
       // The owner removed the item; an interrupted run may have left files. An active item means
@@ -107,7 +119,7 @@ export class Downloader extends DurableObject<Env> {
       logError("download_failed", err, { id: job.id });
       // The row can be active even though the update reported an error.
       if ((await this.itemStatus(job.id)) !== "active") {
-        const region = err instanceof BlockedError && RETRY_REGIONS[job.region ? RETRY_REGIONS.indexOf(job.region) + 1 : 0];
+        const region = err instanceof BlockedError && nextRegion(job);
         return region ? await this.handOver(job, region) : await this.recordFailure(job.id, err);
       }
     } finally {
@@ -121,7 +133,7 @@ export class Downloader extends DurableObject<Env> {
     await this.ctx.storage.put("next", { id: job.id, region });
     await this.ctx.storage.delete("job");
     // Polls come through this object, so keep the pointer as long as the next attempts and their error can last.
-    await this.ctx.storage.setAlarm(Date.now() + ERROR_RETENTION_MS + RETRY_REGIONS.length * JOB_TIMEOUT_MS);
+    await this.ctx.storage.setAlarm(Date.now() + ERROR_RETENTION_MS + TIKTOK_REGIONS.length * JOB_TIMEOUT_MS);
     logInfo("download_retry", { id: job.id, region });
   }
 
@@ -248,7 +260,8 @@ export class Downloader extends DurableObject<Env> {
       result = await this.exec(container, download, signal);
     }
     if (result.exitCode !== 0) {
-      if (isBlocked(result.stderr)) {
+      // The last text is what yt-dlp says about a full TikTok link where TikTok is closed, but also when yt-dlp is too old.
+      if (isBlocked(result.stderr) || result.stderr.includes("Unexpected response from webpage request")) {
         throw new BlockedError("The site is blocking Cloudflare's servers right now. Try again later.");
       }
       if (result.stderr.includes("Requested format is not available")) throw new Error("This post has no video");
