@@ -19,7 +19,7 @@ downloadsRoutes.post("/downloads", async (c) => {
 
   const url = parseHttpUrl(body.url);
   if (!url || !isDownloadableUrl(url)) {
-    return c.json({ error: "A YouTube or Facebook URL is required" }, 400);
+    return c.json({ error: "A YouTube, Facebook or TikTok URL is required" }, 400);
   }
   const ttlHours = parseTtlHours(body.ttl_hours);
   if (ttlHours === null) {

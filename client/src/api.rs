@@ -329,7 +329,7 @@ impl ApiClient {
         Self::check_json(res).await
     }
 
-    /// Has the Worker fetch a YouTube or Facebook video and waits for its short URL.
+    /// Has the Worker fetch a YouTube, Facebook or TikTok video and waits for its short URL.
     /// `on_phase` gets "fetching" or "downloading" after each poll.
     pub async fn download_video(&self, url: &str, ttl_hours: u32, on_phase: impl Fn(&str)) -> Result<String> {
         let res = self

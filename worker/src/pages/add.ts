@@ -14,7 +14,7 @@ const CLOUDS: Record<string, NimbusVariant> = {
 export const TOKEN_KEY = "cfshare_token";
 
 const MODES = {
-  video: { title: "Add video", hint: "Paste a YouTube or Facebook link.", action: "Get video link" },
+  video: { title: "Add video", hint: "Paste a YouTube, Facebook or TikTok link.", action: "Get video link" },
   upload: {
     title: "Share a video or photo",
     hint: "Location, camera and date details are removed before the link works.",

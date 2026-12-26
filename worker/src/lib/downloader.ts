@@ -12,11 +12,11 @@ export interface DownloadJob {
   region?: RetryRegion;
 }
 
-// YouTube refuses some Cloudflare addresses. A jurisdiction is the only documented way to move the container.
+// YouTube and TikTok refuse some Cloudflare addresses. A jurisdiction is the only documented way to move the container.
 const RETRY_REGIONS = ["us", "eu"] as const;
 type RetryRegion = (typeof RETRY_REGIONS)[number];
 
-class BotCheckError extends Error {}
+class BlockedError extends Error {}
 
 interface Source {
   mime: string;
@@ -41,14 +41,14 @@ const REDRAW_GIF = [
 const JOB_TIMEOUT_MS = 12 * 60 * 1000;
 const ERROR_RETENTION_MS = 3600 * 1000;
 
-const ALLOWED_HOSTS = ["youtube.com", "youtu.be", "facebook.com", "fb.watch"];
+const ALLOWED_HOSTS = ["youtube.com", "youtu.be", "facebook.com", "fb.watch", "tiktok.com"];
 
 export function isDownloadableUrl(url: URL): boolean {
   return ALLOWED_HOSTS.some((h) => url.hostname === h || url.hostname.endsWith(`.${h}`));
 }
 
-function isBotCheck(stderr: string): boolean {
-  return /confirm you.re not a bot/i.test(stderr);
+function isBlocked(stderr: string): boolean {
+  return /confirm you.re not a bot|IP address is blocked/i.test(stderr);
 }
 
 /** One instance (and one container) per download attempt, named by the item id. */
@@ -97,7 +97,7 @@ export class Downloader extends DurableObject<Env> {
       logError("download_failed", err, { id: job.id });
       // The row can be active even though the update reported an error.
       if ((await this.itemStatus(job.id)) !== "active") {
-        const region = err instanceof BotCheckError && RETRY_REGIONS[job.region ? RETRY_REGIONS.indexOf(job.region) + 1 : 0];
+        const region = err instanceof BlockedError && RETRY_REGIONS[job.region ? RETRY_REGIONS.indexOf(job.region) + 1 : 0];
         return region ? await this.handOver(job, region) : await this.recordFailure(job.id, err);
       }
     } finally {
@@ -226,20 +226,22 @@ export class Downloader extends DurableObject<Env> {
   ): Promise<Source> {
     this.phase = "downloading";
     const download = [
-      "yt-dlp", "-t", "mp4", "--no-playlist", "--playlist-items", "1", "--match-filters", "!is_live",
+      // Without this format, a TikTok photo post is saved as an MP4 that only has its music.
+      "yt-dlp", "-t", "mp4", "-f", "bv*+ba/bv*", "--no-playlist", "--playlist-items", "1", "--match-filters", "!is_live",
       "--max-filesize", String(maxBytes),
       "--print", "after_move:%(.{title,duration})j", "-o", "/tmp/v.%(ext)s", "--", url,
     ];
     let [result] = await Promise.all([this.exec(container, download, signal), this.logLocation(container, job)]);
-    if (result.exitCode !== 0 && !isBotCheck(result.stderr)) {
+    if (result.exitCode !== 0 && !isBlocked(result.stderr)) {
       // Sites change often and break old releases: update yt-dlp, then try once more.
-      await this.exec(container, ["pip", "install", "-q", "-U", "yt-dlp[default,deno]"], signal);
+      await this.exec(container, ["pip", "install", "-q", "-U", "yt-dlp[default,deno,curl-cffi]"], signal);
       result = await this.exec(container, download, signal);
     }
     if (result.exitCode !== 0) {
-      if (isBotCheck(result.stderr)) {
-        throw new BotCheckError("YouTube is blocking Cloudflare's servers right now. Try again later.");
+      if (isBlocked(result.stderr)) {
+        throw new BlockedError("The site is blocking Cloudflare's servers right now. Try again later.");
       }
+      if (result.stderr.includes("Requested format is not available")) throw new Error("This post has no video");
       const line = result.stderr.split("\n").filter((l) => l.startsWith("ERROR:")).at(-1);
       throw new Error((line ?? "yt-dlp failed").slice(0, 500));
     }
@@ -251,7 +253,7 @@ export class Downloader extends DurableObject<Env> {
     return { mime: "video/mp4", filename: `${(meta.title ?? "video").slice(0, 500)}.mp4`, duration: meta.duration };
   }
 
-  /** Shows in the logs which locations YouTube accepts. Has its own time limit, so it cannot use up the job's. */
+  /** Shows in the logs which locations the sites accept. Has its own time limit, so it cannot use up the job's. */
   private async logLocation(container: Container, job: DownloadJob): Promise<void> {
     const script = "import urllib.request as u; print(u.urlopen('https://www.cloudflare.com/cdn-cgi/trace', timeout=5).read().decode())";
     const trace = await this.exec(container, ["python3", "-c", script], AbortSignal.timeout(10_000)).catch(() => null);

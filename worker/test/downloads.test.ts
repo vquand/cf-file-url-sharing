@@ -1,6 +1,6 @@
 import { SELF, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import type { DownloadJob, Downloader } from "../src/lib/downloader";
+import { type DownloadJob, type Downloader, isDownloadableUrl } from "../src/lib/downloader";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const AUTH = { Authorization: "Bearer test-owner-token-1234567890", "Content-Type": "application/json" };
@@ -100,6 +100,13 @@ describe("Video downloads", () => {
     expect((await post({ url: REEL, ttl_hours: 3 })).status).toBe(400);
   });
 
+  it("accepts TikTok app and browser links", () => {
+    for (const url of ["https://www.tiktok.com/@a/video/1", "https://vm.tiktok.com/ZTR45GpSF/", "https://vt.tiktok.com/ZSe4FqkKd"]) {
+      expect(isDownloadableUrl(new URL(url)), url).toBe(true);
+    }
+    expect(isDownloadableUrl(new URL("https://nottiktok.com/@a/video/1"))).toBe(false);
+  });
+
   it("queues a download with its source link", async () => {
     const res = await post({ url: REEL });
     expect(res.status).toBe(202);
@@ -197,8 +204,28 @@ describe("Video downloads", () => {
     await env.DB.prepare("DELETE FROM items").run();
     await attempt("eu");
     expect(next.enqueue).toHaveBeenCalledTimes(2);
-    expect(await stub.getError()).toContain("YouTube is blocking");
+    expect(await stub.getError()).toContain("is blocking");
     expect((await poll(ID)).state).toBe("error");
+  });
+
+  it("moves to the next region when TikTok blocks the address", async () => {
+    const next = { enqueue: vi.fn(), getPhase: async () => "downloading", getError: async () => null };
+    await runJob(
+      (cmd) =>
+        cmd[0] === "yt-dlp"
+          ? { exitCode: 1, stderr: "ERROR: [TikTok] 1: Your IP address is blocked from accessing this post" }
+          : undefined,
+      false,
+      (instance) => void vi.spyOn(instance, "inRegion").mockReturnValue(next as never),
+    );
+    expect(next.enqueue).toHaveBeenCalledWith(expect.objectContaining({ region: "us" }));
+  });
+
+  it("explains that a photo post has no video", async () => {
+    await runJob((cmd) =>
+      cmd[0] === "yt-dlp" ? { exitCode: 1, stderr: "ERROR: [TikTok] 1: Requested format is not available." } : undefined,
+    );
+    expect((await poll(ID)).error).toBe("This post has no video");
   });
 
   it("reports the yt-dlp error, removes the row, then forgets the error", async () => {

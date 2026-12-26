@@ -99,7 +99,7 @@ try {
   const share = async (label, act) => {
     await page.goto(BASE);
     await page.click("#add summary");
-    await page.click(`text=${label}`);
+    await page.getByRole("link", { name: label }).click();
     await page.waitForSelector("#go");
     await act();
     await page.waitForSelector("#result:not([hidden]), #status.err", { timeout: CONTAINERS ? 90000 : 20000 });
@@ -112,7 +112,7 @@ try {
   });
 
   // Containers are off in local dev, so the fetch fails and the page offers to shorten the link.
-  if (!CONTAINERS) await share("YouTube or Facebook video", async () => {
+  if (!CONTAINERS) await share("Facebook, YouTube or TikTok video", async () => {
     await page.fill("#url", "https://www.youtube.com/shorts/blocked");
     await page.click("#go");
     await page.click("#shorten", { timeout: 20000 });

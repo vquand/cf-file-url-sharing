@@ -98,7 +98,7 @@ pub struct ShareTab {
     stage_error: Option<String>,
     busy_label: Option<String>,
     active_upload: Option<ActiveUpload>,
-    /// What is happening to the YouTube/Facebook link being fetched.
+    /// What is happening to the YouTube, Facebook or TikTok link being fetched.
     active_download: Option<FetchStep>,
     result_card: Option<ShareResultCard>,
     scan_card: Option<ScanCard>,
@@ -114,7 +114,7 @@ impl ShareTab {
     ) -> Self {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Drop a video, or paste a URL, YouTube / Facebook link, file path or any text (Ctrl+V)…")
+                .placeholder("Drop a video, or paste a URL, YouTube / Facebook / TikTok link, file path or any text (Ctrl+V)…")
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
         });
@@ -1737,7 +1737,7 @@ impl Render for ShareTab {
                                                             .max_w(px(340.))
                                                             .text_sm()
                                                             .child("Videos: mp4, mov, webm, mkv, m4v.")
-                                                            .child("YouTube and Facebook links: get the video, or shorten the URL.")
+                                                            .child("YouTube, Facebook and TikTok links: get the video, or shorten the URL.")
                                                             .child("Any other text (CJK too) shares as a note.")
                                                             .child("Enter shares, Shift+Enter adds a new line.")
                                                             .child(div().text_color(muted).child(

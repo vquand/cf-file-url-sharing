@@ -1,4 +1,4 @@
-//! Turns a YouTube or Facebook link into a short link: Cloudflare first, then this PC, then a plain short link.
+//! Turns a YouTube, Facebook or TikTok link into a short link: Cloudflare first, then this PC, then a plain short link.
 use crate::api::{ApiClient, DownloadFailed};
 use crate::media::{cleanup_temp_file, extract_thumbnail, prepare_video_for_upload, probe_video, temp_media_dir, unique_stamp};
 use crate::upload::{UploadParams, file_size_and_mtime, run_video_upload};
@@ -140,7 +140,7 @@ async fn download_on_pc(ytdlp: &Path, dir: &Path, url: &str, max_bytes: u64) -> 
 async fn run_ytdlp(ytdlp: &Path, dir: &Path, prefix: &str, url: &str, max_bytes: u64) -> Result<PcVideo> {
     let max = max_bytes.to_string();
     let run = Command::new(ytdlp)
-        .args(["--ignore-config", "-t", "mp4", "--no-playlist", "--playlist-items", "1"])
+        .args(["--ignore-config", "-t", "mp4", "-f", "bv*+ba/bv*", "--no-playlist", "--playlist-items", "1"])
         .args(["--match-filters", "!is_live", "--max-filesize", &max])
         .args(["--print", "after_move:%(.{title,duration})j", "-o", &format!("{prefix}%(ext)s"), "-P"])
         .arg(dir)
