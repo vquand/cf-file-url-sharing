@@ -1,6 +1,6 @@
 import { TOKEN_KEY } from "./add";
 import { CLIPBOARD_BODY, CLIPBOARD_SCRIPT, CLIPBOARD_STYLE } from "./clipboard";
-import { cloudIcon } from "./icons";
+import { cloudIcon, SITE_ICONS } from "./icons";
 import { renderLayout } from "./layout";
 import { nimbusSvg } from "./nimbus";
 
@@ -48,6 +48,7 @@ footer #upgrade[hidden]{display:none}
 #add[open] summary::after{content:"▴"}
 #add nav{display:grid;margin-top:8px;border:1px solid var(--border);border-radius:10px;overflow:hidden;text-align:left}
 #add nav a{padding:13px 14px;color:var(--fg);text-decoration:none}
+#add nav .sites{display:flex;gap:18px}
 #add nav a+a{border-top:1px solid var(--border)}
 /* About three rows. The next one shows partly, so it is clear that the list scrolls. */
 #list{list-style:none;margin:18px 0 0;padding:0 6px 0 0;display:grid;gap:10px;text-align:left;max-height:220px;overflow-y:auto;scrollbar-width:thin}
@@ -81,7 +82,7 @@ ${CLIPBOARD_STYLE}`,
   <details id="add">
     <summary class="btn btn-accent">Add</summary>
     <nav>
-      <a href="/add">YouTube or Facebook video</a>
+      <a href="/add" class="sites" aria-label="Facebook, YouTube or TikTok video">${SITE_ICONS}</a>
       <a href="/add?share=upload">Video or photo from this device</a>
       <a href="/add?share=url">Shorten a URL</a>
     </nav>

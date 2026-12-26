@@ -11,11 +11,11 @@ pub enum StagedInput {
     Text(String),
 }
 
-/// YouTube and Facebook links the Worker can fetch as a video; same hosts as `worker/src/lib/downloader.ts`.
+/// YouTube, Facebook and TikTok links the Worker can fetch as a video; same hosts as `worker/src/lib/downloader.ts`.
 pub fn is_downloadable_url(url: &str) -> bool {
     let Ok(parsed) = Url::parse(url) else { return false };
     let Some(host) = parsed.host_str() else { return false };
-    ["youtube.com", "youtu.be", "facebook.com", "fb.watch"]
+    ["youtube.com", "youtu.be", "facebook.com", "fb.watch", "tiktok.com"]
         .iter()
         .any(|h| host.strip_suffix(h).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
 }
@@ -120,16 +120,18 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn only_youtube_and_facebook_urls_are_downloadable() {
+    fn only_supported_site_urls_are_downloadable() {
         for url in [
             "https://www.youtube.com/shorts/abc",
             "https://youtu.be/abc",
             "https://m.facebook.com/reel/1",
             "https://fb.watch/x/",
+            "https://www.tiktok.com/@a/video/1",
+            "https://vm.tiktok.com/ZTR45GpSF/",
         ] {
             assert!(is_downloadable_url(url), "{url}");
         }
-        for url in ["https://notyoutube.com/x", "https://youtube.com.evil.test/x", "https://youtube.com@evil.test/x", "text"] {
+        for url in ["https://notyoutube.com/x", "https://nottiktok.com/x", "https://youtube.com.evil.test/x", "https://youtube.com@evil.test/x", "text"] {
             assert!(!is_downloadable_url(url), "{url}");
         }
     }
