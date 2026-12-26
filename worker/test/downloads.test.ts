@@ -221,6 +221,25 @@ describe("Video downloads", () => {
     expect(next.enqueue).toHaveBeenCalledWith(expect.objectContaining({ region: "us" }));
   });
 
+  it("starts TikTok downloads in the US, without a container near the owner", async () => {
+    const url = "https://vt.tiktok.com/ZSe4FqkKd/";
+    const next = { enqueue: vi.fn(), getPhase: async () => "downloading", getError: async () => null };
+    await env.DB.prepare(
+      `INSERT INTO items (id, kind, status, ttl_hours, target_url, mime, created_at, expires_at)
+       VALUES (?, 'video', 'uploading', 2, ?, 'video/mp4', ?, ?)`,
+    ).bind(ID, url, Date.now(), Date.now() + 3600_000).run();
+    await runInDurableObject(env.DOWNLOADER.getByName(ID), async (instance: Downloader, state) => {
+      await state.storage.deleteAll();
+      vi.spyOn(instance, "inRegion").mockReturnValue(next as never);
+      const run = vi.spyOn(instance as never, "run");
+      await state.storage.put("job", { id: ID, url, ttlHours: 2 });
+      await instance.alarm();
+      expect(run).not.toHaveBeenCalled();
+    });
+    expect(next.enqueue).toHaveBeenCalledWith({ id: ID, url, ttlHours: 2, region: "us" });
+    expect((await poll(ID)).state).toBe("working");
+  });
+
   it("explains that a photo post has no video", async () => {
     await runJob((cmd) =>
       cmd[0] === "yt-dlp" ? { exitCode: 1, stderr: "ERROR: [TikTok] 1: Requested format is not available." } : undefined,

@@ -43,8 +43,12 @@ const ERROR_RETENTION_MS = 3600 * 1000;
 
 const ALLOWED_HOSTS = ["youtube.com", "youtu.be", "facebook.com", "fb.watch", "tiktok.com"];
 
+function isOnSite(url: URL, host: string): boolean {
+  return url.hostname === host || url.hostname.endsWith(`.${host}`);
+}
+
 export function isDownloadableUrl(url: URL): boolean {
-  return ALLOWED_HOSTS.some((h) => url.hostname === h || url.hostname.endsWith(`.${h}`));
+  return ALLOWED_HOSTS.some((host) => isOnSite(url, host));
 }
 
 function isBlocked(stderr: string): boolean {
@@ -89,7 +93,13 @@ export class Downloader extends DurableObject<Env> {
     }
     try {
       const status = await this.itemStatus(job.id);
-      if (status === "uploading") await this.run(job);
+      if (status === "uploading") {
+        // The first attempt runs near the owner. TikTok is closed in some places, such as Hong Kong, so skip it.
+        if (!job.region && job.url && isOnSite(new URL(job.url), "tiktok.com")) {
+          return await this.handOver(job, RETRY_REGIONS[0]);
+        }
+        await this.run(job);
+      }
       // The owner removed the item; an interrupted run may have left files. An active item means
       // Cloudflare repeated a finished alarm, so its files must stay.
       else if (status !== "active") await this.deleteFiles(job.id);
