@@ -140,7 +140,7 @@ async fn download_on_pc(ytdlp: &Path, dir: &Path, url: &str, max_bytes: u64) -> 
 async fn run_ytdlp(ytdlp: &Path, dir: &Path, prefix: &str, url: &str, max_bytes: u64) -> Result<PcVideo> {
     let max = max_bytes.to_string();
     let run = Command::new(ytdlp)
-        .args(["--ignore-config", "-t", "mp4", "-f", "bv*+ba/bv*", "--no-playlist", "--playlist-items", "1"])
+        .args(["--ignore-config", "-t", "mp4", "-f", "bv*+ba/b[vcodec!=none]/bv*", "--no-playlist", "--playlist-items", "1"])
         .args(["--match-filters", "!is_live", "--max-filesize", &max])
         .args(["--print", "after_move:%(.{title,duration})j", "-o", &format!("{prefix}%(ext)s"), "-P"])
         .arg(dir)

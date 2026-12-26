@@ -105,13 +105,12 @@ export class Downloader extends DurableObject<Env> {
       await this.ctx.storage.deleteAll();
       return;
     }
+    // The first attempt runs near the owner, where TikTok can be closed.
+    // Outside the try, so that Cloudflare repeats the alarm when the call fails.
+    if (!job.region && isTikTok(job)) return this.handOver(job, TIKTOK_REGIONS[0]);
     try {
       const status = await this.itemStatus(job.id);
-      if (status === "uploading") {
-        // The first attempt runs near the owner, where TikTok can be closed.
-        if (!job.region && isTikTok(job)) return await this.handOver(job, TIKTOK_REGIONS[0]);
-        await this.run(job);
-      }
+      if (status === "uploading") await this.run(job);
       // The owner removed the item; an interrupted run may have left files. An active item means
       // Cloudflare repeated a finished alarm, so its files must stay.
       else if (status !== "active") await this.deleteFiles(job.id);
@@ -249,7 +248,8 @@ export class Downloader extends DurableObject<Env> {
     this.phase = "downloading";
     const download = [
       // Without this format, a TikTok photo post is saved as an MP4 that only has its music.
-      "yt-dlp", "-t", "mp4", "-f", "bv*+ba/bv*", "--no-playlist", "--playlist-items", "1", "--match-filters", "!is_live",
+      // The middle choice prefers a video with sound over a larger one without.
+      "yt-dlp", "-t", "mp4", "-f", "bv*+ba/b[vcodec!=none]/bv*", "--no-playlist", "--playlist-items", "1", "--match-filters", "!is_live",
       "--max-filesize", String(maxBytes),
       "--print", "after_move:%(.{title,duration})j", "-o", "/tmp/v.%(ext)s", "--", url,
     ];
@@ -262,9 +262,13 @@ export class Downloader extends DurableObject<Env> {
     if (result.exitCode !== 0) {
       // The last text is what yt-dlp says about a full TikTok link where TikTok is closed, but also when yt-dlp is too old.
       if (isBlocked(result.stderr) || result.stderr.includes("Unexpected response from webpage request")) {
-        throw new BlockedError("The site is blocking Cloudflare's servers right now. Try again later.");
+        // yt-dlp also reports a deleted TikTok post as a blocked address.
+        throw new BlockedError("The site is blocking Cloudflare's servers, or the post was deleted. Check the link or try again later.");
       }
-      if (result.stderr.includes("Requested format is not available")) throw new Error("This post has no video");
+      // On other sites, a missing format can also mean that yt-dlp could not read the video.
+      if (isTikTok(job) && /Requested format is not available|Unsupported URL: \S+\/photo\//.test(result.stderr)) {
+        throw new Error("This post has no video");
+      }
       const line = result.stderr.split("\n").filter((l) => l.startsWith("ERROR:")).at(-1);
       throw new Error((line ?? "yt-dlp failed").slice(0, 500));
     }
