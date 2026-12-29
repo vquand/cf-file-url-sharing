@@ -24,6 +24,7 @@ async function runJob(
   reply: (cmd: string[]) => FakeResult | undefined | Promise<FakeResult | undefined>,
   repeatAlarm = false,
   setup?: (instance: Downloader) => DownloadJob["region"],
+  url = REEL,
 ) {
   const commands: string[][] = [];
   const encode = (s = "") => new TextEncoder().encode(s);
@@ -52,13 +53,13 @@ async function runJob(
   await env.DB.prepare(
     `INSERT INTO items (id, kind, status, ttl_hours, target_url, created_at, expires_at) VALUES (?, 'video', 'uploading', 2, ?, ?, ?)`,
   )
-    .bind(ID, REEL, Date.now(), Date.now() + 60_000)
+    .bind(ID, url, Date.now(), Date.now() + 60_000)
     .run();
   await runInDurableObject(env.DOWNLOADER.getByName(ID), async (instance, state) => {
     Object.defineProperty(state, "container", { value: container, configurable: true });
     await state.storage.deleteAll();
     const region = setup?.(instance);
-    await state.storage.put("job", { id: ID, url: REEL, ttlHours: 2, ...(region && { region }) });
+    await state.storage.put("job", { id: ID, url, ttlHours: 2, ...(region && { region }) });
     await instance.alarm();
     if (repeatAlarm) {
       await state.storage.put("job", { id: ID, url: REEL, ttlHours: 2 });
@@ -208,12 +209,15 @@ describe("Video downloads", () => {
     expect((await poll(ID)).state).toBe("error");
   });
 
-  it("moves to the next region when TikTok blocks the address", async () => {
+  it.each([
+    "Your IP address is blocked from accessing this post",
+    "Unexpected response from webpage request",
+  ])("moves to the next region after: %s", async (message) => {
     const next = { enqueue: vi.fn(), getPhase: async () => "downloading", getError: async () => null };
     await runJob(
       (cmd) =>
         cmd[0] === "yt-dlp"
-          ? { exitCode: 1, stderr: "ERROR: [TikTok] 1: Your IP address is blocked from accessing this post" }
+          ? { exitCode: 1, stderr: `ERROR: [TikTok] 1: ${message}` }
           : undefined,
       false,
       (instance) => void vi.spyOn(instance, "inRegion").mockReturnValue(next as never),
@@ -232,9 +236,18 @@ describe("Video downloads", () => {
     ).bind(id, url, Date.now(), Date.now() + 3600_000).run();
     await runInDurableObject(env.DOWNLOADER.getByName(id), async (instance: Downloader, state) => {
       await state.storage.deleteAll();
+      const seaId = (instance.inRegion("apac-se", id) as any).id;
+      expect(seaId.equals(env.DOWNLOADER.idFromName(id))).toBe(false);
+
       vi.spyOn(instance, "inRegion").mockReturnValue(next as never);
       const run = vi.spyOn(instance as any, "run");
       await state.storage.put("job", { id, url, ttlHours: 2 });
+      // A failed call must reach Cloudflare, which repeats the alarm, and must keep the job.
+      next.enqueue.mockRejectedValueOnce(new Error("Network connection lost."));
+      await expect(instance.alarm()).rejects.toThrow("Network connection lost.");
+      expect(await state.storage.get("job")).toBeDefined();
+      expect(await env.DB.prepare("SELECT status FROM items WHERE id = ?").bind(id).first("status")).toBe("uploading");
+
       await instance.alarm();
       expect(run).not.toHaveBeenCalled();
       expect(next.enqueue).toHaveBeenLastCalledWith({ id, url, ttlHours: 2, region: "apac-se" });
@@ -256,11 +269,19 @@ describe("Video downloads", () => {
     expect((await poll(id)).state).toBe("working");
   });
 
-  it("explains that a photo post has no video", async () => {
-    await runJob((cmd) =>
-      cmd[0] === "yt-dlp" ? { exitCode: 1, stderr: "ERROR: [TikTok] 1: Requested format is not available." } : undefined,
-    );
+  it.each([
+    "ERROR: [TikTok] 1: Requested format is not available.",
+    "ERROR: Unsupported URL: https://www.tiktok.com/@user/photo/1",
+  ])("explains that a TikTok photo post has no video: %s", async (stderr) => {
+    const reply = (cmd: string[]) => (cmd[0] === "yt-dlp" ? { exitCode: 1, stderr } : undefined);
+    await runJob(reply, false, () => "eu", "https://www.tiktok.com/@user/photo/1");
     expect((await poll(ID)).error).toBe("This post has no video");
+  });
+
+  it("does not claim that a post on another site has no video", async () => {
+    const stderr = "ERROR: [youtube] 1: Requested format is not available.";
+    await runJob((cmd) => (cmd[0] === "yt-dlp" ? { exitCode: 1, stderr } : undefined));
+    expect((await poll(ID)).error).toBe(stderr);
   });
 
   it("reports the yt-dlp error, removes the row, then forgets the error", async () => {
