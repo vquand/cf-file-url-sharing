@@ -300,43 +300,54 @@ export function qrMatrix(text: string): boolean[][] {
 
   const lostPoint = (m: boolean[][]) => {
     let score = 0;
+    // Rule 1: runs of five or more same-colored modules in a row or column.
     for (let r = 0; r < size; r++) {
-      for (let c = 0; c < size; c++) {
-        let same = 0;
-        const dark = m[r][c];
-        for (let dr = -1; dr <= 1; dr++) {
-          if (r + dr < 0 || r + dr >= size) continue;
-          for (let dc = -1; dc <= 1; dc++) {
-            if (c + dc < 0 || c + dc >= size || (dr === 0 && dc === 0)) continue;
-            if (m[r + dr][c + dc] === dark) same++;
-          }
+      let run = 1;
+      for (let c = 1; c < size; c++) {
+        if (m[r][c] === m[r][c - 1]) run++;
+        else {
+          if (run >= 5) score += 3 + (run - 5);
+          run = 1;
         }
-        if (same > 5) score += 3 + (same - 5);
       }
+      if (run >= 5) score += 3 + (run - 5);
     }
+    for (let c = 0; c < size; c++) {
+      let run = 1;
+      for (let r = 1; r < size; r++) {
+        if (m[r][c] === m[r - 1][c]) run++;
+        else {
+          if (run >= 5) score += 3 + (run - 5);
+          run = 1;
+        }
+      }
+      if (run >= 5) score += 3 + (run - 5);
+    }
+    // Rule 2: 2x2 blocks of the same color.
     for (let r = 0; r < size - 1; r++) {
       for (let c = 0; c < size - 1; c++) {
         const n = Number(m[r][c]) + Number(m[r + 1][c]) + Number(m[r][c + 1]) + Number(m[r + 1][c + 1]);
         if (n === 0 || n === 4) score += 3;
       }
     }
-    for (let r = 0; r < size; r++) {
-      for (let c = 0; c < size - 6; c++) {
-        if (m[r][c] && !m[r][c + 1] && m[r][c + 2] && m[r][c + 3] && m[r][c + 4] && !m[r][c + 5] && m[r][c + 6]) {
-          score += 40;
-        }
+    // Rule 3: finder-like 1:1:3:1:1 patterns with four light modules beside them.
+    const finderLike = (len: number, get: (i: number) => boolean) => {
+      for (let i = 0; i <= len - 7; i++) {
+        if (!(get(i) && !get(i + 1) && get(i + 2) && get(i + 3) && get(i + 4) && !get(i + 5) && get(i + 6))) continue;
+        let before = i >= 4;
+        for (let k = i - 4; before && k < i; k++) if (get(k)) before = false;
+        let after = i + 11 <= len;
+        for (let k = i + 7; after && k < i + 11; k++) if (get(k)) after = false;
+        if (before) score += 40;
+        if (after) score += 40;
       }
-    }
-    for (let c = 0; c < size; c++) {
-      for (let r = 0; r < size - 6; r++) {
-        if (m[r][c] && !m[r + 1][c] && m[r + 2][c] && m[r + 3][c] && m[r + 4][c] && !m[r + 5][c] && m[r + 6][c]) {
-          score += 40;
-        }
-      }
-    }
+    };
+    for (let r = 0; r < size; r++) finderLike(size, (c) => m[r][c]);
+    for (let c = 0; c < size; c++) finderLike(size, (r) => m[r][c]);
+    // Rule 4: the balance of dark and light modules.
     let darkCount = 0;
     for (const row of m) for (const cell of row) if (cell) darkCount++;
-    score += Math.abs((100 * darkCount) / (size * size) - 50) / 5 * 10;
+    score += (Math.abs((100 * darkCount) / (size * size) - 50) / 5) * 10;
     return score;
   };
 
