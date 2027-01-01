@@ -92,6 +92,7 @@ export function qrMatrix(text: string): boolean[][] {
     [6, 30, 58, 86, 114, 142, 170],
   ];
 
+  const nonAscii = bytes.some((b) => b >= 128);
   let version = 0;
   let spec: number[] = [];
   let totalData = 0;
@@ -99,7 +100,7 @@ export function qrMatrix(text: string): boolean[][] {
     const s = RS_BLOCKS[v - 1];
     let dc = 0;
     for (let i = 0; i < s.length; i += 3) dc += s[i] * s[i + 2];
-    if (4 + (v < 10 ? 8 : 16) + bytes.length * 8 <= dc * 8) {
+    if ((nonAscii ? 12 : 0) + 4 + (v < 10 ? 8 : 16) + bytes.length * 8 <= dc * 8) {
       version = v;
       spec = s;
       totalData = dc;
@@ -112,7 +113,11 @@ export function qrMatrix(text: string): boolean[][] {
   const put = (value: number, length: number) => {
     for (let i = length - 1; i >= 0; i--) bits.push((value >>> i) & 1);
   };
-  put(4, 4);
+  if (nonAscii) {
+    put(7, 4); // ECI mode indicator
+    put(26, 8); // UTF-8 ECI assignment number
+  }
+  put(4, 4); // Byte mode
   put(bytes.length, version < 10 ? 8 : 16);
   for (const b of bytes) put(b, 8);
   for (let i = 0; i < 4 && bits.length < totalData * 8; i++) bits.push(0);

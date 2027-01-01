@@ -276,16 +276,23 @@ ${UPLOAD_SCRIPT}
       }
       return;
     }
-    if (mode === "url") {
+    if (mode === "url" || mode === "link") {
       const raw = input.value;
-      if (!raw.trim()) return fail("Type or paste text or a link first");
-      const trimmed = raw.trim();
-      let payload = { text: raw };
-      if (/^https?:\\/\\/\\S+$/i.test(trimmed)) {
-        try {
-          const parsed = new URL(trimmed);
-          if (parsed.hostname) payload = { url: parsed.toString() };
-        } catch {}
+      let payload;
+      if (mode === "link") {
+        const found = raw.match(/https?:\\/\\/\\S+/);
+        if (!found) return fail("No link found in the pasted text");
+        payload = { url: found[0] };
+      } else {
+        if (!raw.trim()) return fail("Type or paste text or a link first");
+        const trimmed = raw.trim();
+        payload = { text: raw };
+        if (/^https?:\\/\\/\\S+$/i.test(trimmed)) {
+          try {
+            const parsed = new URL(trimmed);
+            if (parsed.hostname) payload = { url: parsed.toString() };
+          } catch {}
+        }
       }
       $("go").disabled = true;
       $("result").hidden = true;
@@ -321,8 +328,10 @@ ${UPLOAD_SCRIPT}
     }
   }
   $("form").addEventListener("submit", (e) => { e.preventDefault(); start(MODE); });
-  $("shorten").addEventListener("click", () => start("url"));
-  input.addEventListener(MODE === "upload" ? "change" : "paste", () => setTimeout(() => { if ($("token").value) start(MODE); }));
+  $("shorten").addEventListener("click", () => start("link"));
+  if (MODE === "upload") input.addEventListener("change", () => setTimeout(() => { if ($("token").value) start(MODE); }));
+  // The video link input still starts on paste; text editing waits for the button.
+  else if (MODE === "video") input.addEventListener("paste", () => setTimeout(() => { if ($("token").value) start(MODE); }));
   $("copy").addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText($("short").href);
