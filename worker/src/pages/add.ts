@@ -1,3 +1,4 @@
+import { qrMatrix } from "../lib/qr";
 import { renderLayout } from "./layout";
 import { type NimbusVariant, nimbusSvg } from "./nimbus";
 import { UPLOAD_SCRIPT } from "./upload-script";
@@ -20,7 +21,11 @@ const MODES = {
     hint: "Location, camera and date details are removed before the link works.",
     action: "Upload and get link",
   },
-  url: { title: "Shorten a URL", hint: "Paste any web link.", action: "Shorten URL" },
+  url: {
+    title: "Paste text or URL",
+    hint: "Paste text or a web link. A link redirects; text opens a read-only page.",
+    action: "Create link",
+  },
 };
 export type AddMode = keyof typeof MODES;
 
@@ -33,17 +38,20 @@ export function renderAddPage(mode: AddMode): string {
   const input =
     mode === "upload"
       ? `<label>Video or photo <input id="file" type="file" accept="video/*,image/jpeg,image/png,image/webp,image/gif" required></label>`
-      : `<label>Link <input id="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" required></label>`;
+      : mode === "url"
+        ? `<label>Text or URL <textarea id="text" placeholder="Type or paste text or a link" required></textarea></label>`
+        : `<label>Link <input id="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" required></label>`;
   return renderLayout({
     title,
     installable: true,
     extraStyle: `
 form{display:grid;gap:12px;margin-top:14px;text-align:left}
 label{display:grid;gap:4px;font-size:.85rem;color:var(--muted)}
-input,select{
+input,select,textarea{
   width:100%;padding:12px;border-radius:10px;border:1px solid var(--border);
   background:var(--bg);color:var(--fg);font:inherit;font-size:1rem;
 }
+textarea{min-height:96px;resize:vertical}
 .btn-accent{background:var(--accent);color:#0b1020}
 .btn:disabled{opacity:.6}
 #status{overflow-wrap:anywhere;margin-top:14px}
@@ -51,6 +59,14 @@ input,select{
 #shorten{width:100%;margin-top:14px}
 #result{display:grid;gap:10px;margin-top:14px}
 #result a{color:var(--accent);font-weight:600;overflow-wrap:anywhere}
+#qr{justify-self:center;width:220px;height:220px;max-width:100%;border-radius:12px;background:#fff;cursor:pointer;image-rendering:pixelated;touch-action:manipulation}
+#qr:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+#qr-switch{display:grid;grid-template-columns:1fr 1fr;gap:4px;width:100%;padding:4px;border:1px solid var(--border);border-radius:12px;background:var(--bg)}
+#qr-switch[hidden]{display:none}
+#qr-switch button{padding:7px 10px;border:0;border-radius:9px;background:none;color:var(--muted);font:inherit;font-weight:600;font-size:.85rem;cursor:pointer}
+#qr-switch button[aria-pressed=true]{background:var(--card);color:var(--fg);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+#qr-switch button:disabled{opacity:.45;cursor:not-allowed}
+#qr-note{text-align:center;font-size:.82rem;color:var(--muted);margin:0}
 [hidden]{display:none!important}
 #cloud{display:block;color:var(--fg)}
 #cloud .nimbus{transform-box:view-box}
@@ -93,6 +109,12 @@ input,select{
   <div id="result" hidden>
     <a id="short" target="_blank" rel="noopener"></a>
     <button class="btn btn-accent" id="copy" type="button">Copy link</button>
+    <img id="qr" alt="QR code" width="220" height="220" role="button" tabindex="0" aria-label="Copy QR code image">
+    <div id="qr-switch" role="group" aria-label="QR code content" hidden>
+      <button type="button" data-qr="raw" aria-pressed="true">Original</button>
+      <button type="button" data-qr="short" aria-pressed="false">Short link</button>
+    </div>
+    <p id="qr-note" role="status">Tap the QR code to copy the image</p>
   </div>
 </main>`.replace("NIMBUS", () =>
       Object.entries(CLOUDS)
@@ -104,7 +126,61 @@ input,select{
   const $ = (id) => document.getElementById(id);
   const KEY = ${JSON.stringify(TOKEN_KEY)};
   const MODE = ${JSON.stringify(mode)};
-  const input = $("url") || $("file");
+  const input = $("url") || $("file") || $("text");
+  const QR_HINT = "Tap the QR code to copy the image";
+  const qrMatrix = ${qrMatrix.toString()};
+  const qr = $("qr");
+  const qrNote = $("qr-note");
+  const qrSwitch = $("qr-switch");
+  const qrButtons = [...qrSwitch.querySelectorAll("button")];
+  const qrRawBtn = qrSwitch.querySelector('[data-qr="raw"]');
+  let qrCanvas = null;
+  let qrTargets = { raw: null, short: null };
+  let qrMode = "short";
+  let qrTimer;
+
+  function qrHint() {
+    return qrRawBtn.disabled ? "Raw input is too long for a QR code; showing the short link." : QR_HINT;
+  }
+  function renderQr(mode) {
+    clearTimeout(qrTimer);
+    let actual = mode;
+    if (actual === "raw" && qrTargets.raw === null) actual = "short";
+    try {
+      qrCanvas = drawQr(actual === "raw" ? qrTargets.raw : qrTargets.short);
+    } catch {
+      if (actual !== "raw") return;
+      qrRawBtn.disabled = true;
+      qrRawBtn.title = "Too long for a QR code";
+      actual = "short";
+      qrCanvas = drawQr(qrTargets.short);
+    }
+    qrMode = actual;
+    qr.src = qrCanvas.toDataURL("image/png");
+    for (const button of qrButtons) {
+      button.setAttribute("aria-pressed", String(button.dataset.qr === qrMode));
+    }
+    qrNote.textContent = qrHint();
+  }
+
+  function drawQr(text) {
+    const matrix = qrMatrix(text);
+    const quiet = 4;
+    const count = matrix.length + quiet * 2;
+    const scale = Math.max(6, Math.floor(640 / count));
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = count * scale;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#000";
+    for (let r = 0; r < matrix.length; r++) {
+      for (let c = 0; c < matrix[r].length; c++) {
+        if (matrix[r][c]) ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
+      }
+    }
+    return canvas;
+  }
   $("token").value = localStorage.getItem(KEY) || "";
   $("token-row").hidden = !!$("token").value;
 
@@ -133,14 +209,20 @@ input,select{
     $("token-row").hidden = true;
     return data;
   }
-  function succeed(shortUrl) {
+  function succeed(shortUrl, raw) {
     status("Ready", "done");
     $("short").textContent = $("short").href = shortUrl;
+    qrTargets = { raw: typeof raw === "string" && raw.length ? raw : null, short: shortUrl };
+    const hasRaw = qrTargets.raw !== null;
+    qrSwitch.hidden = !hasRaw;
+    qrRawBtn.disabled = false;
+    qrRawBtn.removeAttribute("title");
+    renderQr(hasRaw ? "raw" : "short");
     $("result").hidden = false;
     $("go").disabled = false;
     input.value = "";
   }
-  async function poll(id) {
+  async function poll(id, raw) {
     $("go").disabled = true;
     status(MODE === "upload" ? "Processing the upload…" : "Fetching the link…", "fetching");
     for (;;) {
@@ -165,7 +247,7 @@ input,select{
         return;
       }
       if (job && job.state === "done") {
-        return succeed(job.short_url);
+        return succeed(job.short_url, raw);
       }
       await new Promise((r) => setTimeout(r, 1000));
     }
@@ -194,21 +276,46 @@ ${UPLOAD_SCRIPT}
       }
       return;
     }
+    if (mode === "url") {
+      const raw = input.value;
+      if (!raw.trim()) return fail("Type or paste text or a link first");
+      const trimmed = raw.trim();
+      let payload = { text: raw };
+      if (/^https?:\\/\\/\\S+$/i.test(trimmed)) {
+        try {
+          const parsed = new URL(trimmed);
+          if (parsed.hostname) payload = { url: parsed.toString() };
+        } catch {}
+      }
+      $("go").disabled = true;
+      $("result").hidden = true;
+      status(payload.url ? "Shortening…" : "Creating link…", "fetching");
+      try {
+        const job = await api(payload.url ? "/links" : "/texts", {
+          method: "POST",
+          body: JSON.stringify({ ...payload, ttl_hours: ttl }),
+        });
+        return succeed(job.short_url, raw);
+      } catch (err) {
+        fail(err.message);
+      }
+      return;
+    }
     // Share buttons often copy a caption together with the link.
-    const url = (input.value.match(/https?:\\/\\/\\S+/) || [])[0];
+    const raw = input.value;
+    const url = (raw.match(/https?:\\/\\/\\S+/) || [])[0];
     if (!url) return fail("No link found in the pasted text");
     $("go").disabled = true;
     $("result").hidden = true;
-    status(mode === "url" ? "Shortening…" : "Fetching the link…", "fetching");
+    status("Fetching the link…", "fetching");
     try {
-      const job = await api(mode === "url" ? "/links" : "/downloads", {
+      const job = await api("/downloads", {
         method: "POST",
         body: JSON.stringify({ url, ttl_hours: ttl }),
       });
-      if (mode === "url") return succeed(job.short_url);
       // Keeps the job across a page reload.
       history.replaceState(null, "", "#" + job.id);
-      await poll(job.id);
+      await poll(job.id, raw);
     } catch (err) {
       fail(err.message);
     }
@@ -224,6 +331,43 @@ ${UPLOAD_SCRIPT}
       $("copy").textContent = "Press and hold the link to copy";
     }
     setTimeout(() => { $("copy").textContent = "Copy link"; }, 1800);
+  });
+  for (const button of qrButtons) {
+    button.addEventListener("click", () => {
+      if (!button.disabled && button.dataset.qr !== qrMode) renderQr(button.dataset.qr);
+    });
+  }
+  function qrCopyFailed() {
+    qrNote.textContent = "Could not copy the QR image. Press and hold it to save.";
+    clearTimeout(qrTimer);
+    qrTimer = setTimeout(() => { qrNote.textContent = qrHint(); }, 3000);
+  }
+  function copyQr() {
+    if ($("result").hidden || !qrCanvas) return;
+    clearTimeout(qrTimer);
+    const canvas = qrCanvas;
+    if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") return qrCopyFailed();
+    try {
+      const png = new Promise((resolve, reject) => {
+        canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("QR unavailable"))), "image/png");
+      });
+      png.catch(() => {});
+      // Start the write during the tap: iPhones require it.
+      const write = navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+      write.then(() => {
+        if (qrCanvas === canvas) qrNote.textContent = "QR image copied";
+        qrTimer = setTimeout(() => { if (qrCanvas === canvas) qrNote.textContent = qrHint(); }, 1800);
+      }, qrCopyFailed);
+    } catch {
+      qrCopyFailed();
+    }
+  }
+  qr.addEventListener("click", copyQr);
+  qr.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      copyQr();
+    }
   });
   if ($("token").value) {
     if (MODE !== "url" && location.hash.length === 9) poll(location.hash.slice(1));

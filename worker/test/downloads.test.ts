@@ -377,7 +377,12 @@ describe("Video downloads", () => {
     const pageFor = async (mode: string) => (await SELF.fetch(`http://example.com/add?share=${mode}`)).text();
     expect(html).toContain(">Get video link<");
     expect(await pageFor("upload")).toContain('id="file"');
-    expect(await pageFor("url")).toContain("Shorten a URL");
+    const urlPage = await pageFor("url");
+    expect(urlPage).toContain("Paste text or URL");
+    expect(urlPage).toContain('id="text"');
+    expect(urlPage).toContain('id="qr"');
+    expect(urlPage).toContain('id="qr-switch"');
+    expect(urlPage).toContain("toDataURL");
     expect(await pageFor("constructor")).toContain("Add video");
   });
 });

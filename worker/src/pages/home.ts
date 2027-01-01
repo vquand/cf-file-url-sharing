@@ -84,7 +84,7 @@ ${CLIPBOARD_STYLE}`,
     <nav>
       <a href="/add" class="sites" aria-label="Facebook, YouTube or TikTok video">${SITE_ICONS}</a>
       <a href="/add?share=upload">Video or photo from this device</a>
-      <a href="/add?share=url">Shorten a URL</a>
+      <a href="/add?share=url">Paste text or URL</a>
     </nav>
   </details>
   <ul id="list"></ul>
