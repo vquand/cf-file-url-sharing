@@ -128,6 +128,9 @@ textarea{min-height:96px;resize:vertical}
   const MODE = ${JSON.stringify(mode)};
   const input = $("url") || $("file") || $("text");
   const QR_HINT = "Tap the QR code to copy the image";
+  // Wrangler bundles with esbuild keepNames, which wraps local functions with
+  // __name(fn, "name") inside qrMatrix.toString(). The browser has no __name helper.
+  const __name = (fn) => fn;
   const qrMatrix = ${qrMatrix.toString()};
   const qr = $("qr");
   const qrNote = $("qr-note");
