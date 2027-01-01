@@ -148,8 +148,10 @@ textarea{min-height:96px;resize:vertical}
   function qrUnavailable() {
     clearTimeout(qrTimer);
     qrCanvas = null;
+    qrMode = null;
     qr.hidden = true;
     qr.removeAttribute("src");
+    for (const button of qrButtons) button.setAttribute("aria-pressed", "false");
     qrNote.textContent = "Could not draw the QR code.";
   }
   function renderQr(mode) {
@@ -358,7 +360,7 @@ ${UPLOAD_SCRIPT}
   });
   for (const button of qrButtons) {
     button.addEventListener("click", () => {
-      if (!button.disabled && button.dataset.qr !== qrMode) renderQr(button.dataset.qr);
+      if (!button.disabled && (qr.hidden || button.dataset.qr !== qrMode)) renderQr(button.dataset.qr);
     });
   }
   function qrCopyFailed() {
