@@ -104,12 +104,27 @@ try {
     await act();
     await page.waitForSelector("#result:not([hidden]), #status.err", { timeout: CONTAINERS ? 90000 : 20000 });
     assert.equal(await page.textContent("#status"), "Ready");
+    await page.waitForFunction(() => document.getElementById("qr").naturalWidth > 0);
+    assert.match(await page.getAttribute("#qr", "src"), /^data:image\/png;base64,/);
     return page.getAttribute("#short", "href");
   };
-  await share("Shorten a URL", async () => {
-    await page.fill("#url", "https://example.com/from-phone");
+  await share("Paste text or URL", async () => {
+    await page.fill("#text", "https://example.com/from-phone");
     await page.click("#go");
   });
+  const rawQr = await page.getAttribute("#qr", "src");
+  assert.equal(await page.getAttribute('#qr-switch [data-qr="raw"]', "aria-pressed"), "true");
+  await page.click('#qr-switch [data-qr="short"]');
+  await page.waitForFunction((prev) => document.getElementById("qr").getAttribute("src") !== prev, rawQr);
+  assert.equal(await page.getAttribute('#qr-switch [data-qr="short"]', "aria-pressed"), "true");
+  await page.click('#qr-switch [data-qr="raw"]');
+  await page.waitForFunction((prev) => document.getElementById("qr").getAttribute("src") === prev, rawQr);
+  const textUrl = await share("Paste text or URL", async () => {
+    await page.fill("#text", "hello from the phone\nsecond line");
+    await page.click("#go");
+  });
+  await page.goto(textUrl);
+  assert.match(await page.textContent("#text-body"), /hello from the phone\nsecond line/);
 
   // Containers are off in local dev, so the fetch fails and the page offers to shorten the link.
   if (!CONTAINERS) await share("Facebook, YouTube or TikTok video", async () => {
