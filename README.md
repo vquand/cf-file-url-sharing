@@ -41,6 +41,28 @@ flowchart TD
 3. **Someone opens it.** The Worker shows the video, photo or text, or checks the URL for malware and then redirects.
 4. **It expires.** The link stops working at once, and the next cron run deletes the files.
 
+## Screenshots
+
+Example screenshots with local demo data.
+
+### Native desktop client (GNOME Wayland)
+
+<a href="docs/screenshots/desktop-share.webp"><img src="docs/screenshots/desktop-share.webp" alt="Share tab with themed QR code, short link and expiry selector" width="820"></a>
+
+| Shared items | QR code modal |
+| :---: | :---: |
+| <a href="docs/screenshots/desktop-shared.webp"><img src="docs/screenshots/desktop-shared.webp" alt="Shared tab with active videos, photos, text and links" width="400"></a> | <a href="docs/screenshots/desktop-shared-qr.webp"><img src="docs/screenshots/desktop-shared-qr.webp" alt="QR code modal for a shared item" width="400"></a> |
+| **Private clipboard** | **Settings, usage and setup** |
+| <a href="docs/screenshots/desktop-clipboard.webp"><img src="docs/screenshots/desktop-clipboard.webp" alt="Clipboard tab with private text, links, photos and files" width="400"></a> | <a href="docs/screenshots/desktop-settings.webp"><img src="docs/screenshots/desktop-settings.webp" alt="Settings tab with free-tier usage rings and connection fields" width="400"></a> |
+
+### Phone web app
+
+| Home and Add menu | Text, URL and QR result |
+| :---: | :---: |
+| <a href="docs/screenshots/web-home.webp"><img src="docs/screenshots/web-home.webp" alt="Phone home page with Add menu and recent shares" width="240"></a> | <a href="docs/screenshots/web-qr.webp"><img src="docs/screenshots/web-qr.webp" alt="Phone add page with short link and QR code" width="240"></a> |
+| **Private clipboard** | **Shared video player** |
+| <a href="docs/screenshots/web-clipboard.webp"><img src="docs/screenshots/web-clipboard.webp" alt="Phone clipboard view with copied text, photo, link and file" width="240"></a> | <a href="docs/screenshots/web-player.webp"><img src="docs/screenshots/web-player.webp" alt="Dark phone video player page with countdown and download button" width="240"></a> |
+
 ## Features
 
 - **Same-length links for everything:** Every shared URL and video uses an 8-character random base62 ID (`https://s.<subdomain>.workers.dev/Ab3dE9xQ`). Original filenames of uploaded videos never appear in URLs, R2 keys, or the public player page. Videos fetched from YouTube, Facebook or TikTok show their title in chat previews.
