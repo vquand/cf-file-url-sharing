@@ -383,6 +383,8 @@ describe("Video downloads", () => {
     expect(urlPage).toContain('id="qr"');
     expect(urlPage).toContain('id="qr-switch"');
     expect(urlPage).toContain("toDataURL");
+    // esbuild keepNames adds __name(...) calls inside the inlined encoder.
+    expect(urlPage.indexOf("const __name = (fn) => fn;")).toBeLessThan(urlPage.indexOf("const qrMatrix"));
     expect(await pageFor("constructor")).toContain("Add video");
   });
 });

@@ -145,20 +145,33 @@ textarea{min-height:96px;resize:vertical}
   function qrHint() {
     return qrRawBtn.disabled ? "Raw input is too long for a QR code; showing the short link." : QR_HINT;
   }
+  function qrUnavailable() {
+    clearTimeout(qrTimer);
+    qrCanvas = null;
+    qr.hidden = true;
+    qr.removeAttribute("src");
+    qrNote.textContent = "Could not draw the QR code.";
+  }
   function renderQr(mode) {
     clearTimeout(qrTimer);
     let actual = mode;
     if (actual === "raw" && qrTargets.raw === null) actual = "short";
     try {
       qrCanvas = drawQr(actual === "raw" ? qrTargets.raw : qrTargets.short);
-    } catch {
-      if (actual !== "raw") return;
+    } catch (err) {
+      const tooLong = actual === "raw" && /too long/i.test(String((err && err.message) || err));
+      if (!tooLong) return qrUnavailable();
       qrRawBtn.disabled = true;
       qrRawBtn.title = "Too long for a QR code";
       actual = "short";
-      qrCanvas = drawQr(qrTargets.short);
+      try {
+        qrCanvas = drawQr(qrTargets.short);
+      } catch {
+        return qrUnavailable();
+      }
     }
     qrMode = actual;
+    qr.hidden = false;
     qr.src = qrCanvas.toDataURL("image/png");
     for (const button of qrButtons) {
       button.setAttribute("aria-pressed", String(button.dataset.qr === qrMode));
@@ -280,19 +293,18 @@ ${UPLOAD_SCRIPT}
       return;
     }
     if (mode === "url" || mode === "link") {
-      const raw = input.value;
+      const raw = input.value.trim();
       let payload;
       if (mode === "link") {
         const found = raw.match(/https?:\\/\\/\\S+/);
         if (!found) return fail("No link found in the pasted text");
         payload = { url: found[0] };
       } else {
-        if (!raw.trim()) return fail("Type or paste text or a link first");
-        const trimmed = raw.trim();
+        if (!raw) return fail("Type or paste text or a link first");
         payload = { text: raw };
-        if (/^https?:\\/\\/\\S+$/i.test(trimmed)) {
+        if (/^https?:\\/\\/\\S+$/i.test(raw)) {
           try {
-            const parsed = new URL(trimmed);
+            const parsed = new URL(raw);
             if (parsed.hostname) payload = { url: parsed.toString() };
           } catch {}
         }
@@ -312,7 +324,7 @@ ${UPLOAD_SCRIPT}
       return;
     }
     // Share buttons often copy a caption together with the link.
-    const raw = input.value;
+    const raw = input.value.trim();
     const url = (raw.match(/https?:\\/\\/\\S+/) || [])[0];
     if (!url) return fail("No link found in the pasted text");
     $("go").disabled = true;
