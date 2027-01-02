@@ -6,6 +6,7 @@ import { renderNotFoundPage } from "./pages/notfound";
 import { clipsRoutes } from "./routes/clips";
 import { downloadsRoutes } from "./routes/downloads";
 import { linksRoutes } from "./routes/links";
+import { pairRoutes } from "./routes/pair";
 import { publicRoutes } from "./routes/public";
 import { scanAndUsageRoutes } from "./routes/scan";
 import { videosRoutes } from "./routes/videos";
@@ -22,9 +23,14 @@ app.onError((err, c) => {
   return new Response("Internal server error", { status: 500 });
 });
 
-// Auth middleware for all /api/* except /api/resolve/*
+// Auth middleware for all /api/* except public resolution and QR login pairing.
 app.use("/api/*", async (c, next) => {
-  if (c.req.path.startsWith("/api/resolve/")) {
+  if (
+    c.req.path.startsWith("/api/resolve/") ||
+    c.req.path === "/api/pair/start" ||
+    c.req.path === "/api/pair/status" ||
+    c.req.path === "/api/pair/cancel"
+  ) {
     await next();
     return;
   }
@@ -32,6 +38,7 @@ app.use("/api/*", async (c, next) => {
 });
 
 app.route("/api", linksRoutes);
+app.route("/api", pairRoutes);
 app.route("/api", videosRoutes);
 app.route("/api", downloadsRoutes);
 app.route("/api", clipsRoutes);

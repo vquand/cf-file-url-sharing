@@ -2,6 +2,18 @@ import type { Context, Next } from "hono";
 
 const encoder = new TextEncoder();
 
+export async function hashSecret(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function verifySecretHash(provided: string, expectedHash: string): Promise<boolean> {
+  if (!provided || !/^[0-9a-f]{64}$/i.test(expectedHash)) return false;
+  const expected = new Uint8Array(expectedHash.match(/../g)!.map((h) => parseInt(h, 16)));
+  const actual = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(provided)));
+  return crypto.subtle.timingSafeEqual(actual, expected);
+}
+
 export async function verifyBearerToken(
   provided: string,
   expected: string,

@@ -86,6 +86,7 @@ export async function runExpiryCron(env: Env, now = Date.now()): Promise<{ expir
     .run();
 
   const purged = purgeRes.meta.changes ?? 0;
+  await env.DB.prepare("DELETE FROM pair_codes WHERE expires_at <= ?").bind(now).run();
   let scansRefreshed = 0;
   try {
     scansRefreshed = await refreshPendingItemScans(env, 20);
