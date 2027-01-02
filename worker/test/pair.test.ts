@@ -1,7 +1,7 @@
 import { SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { MAX_LIVE_PAIR_CODES_PER_CLIENT, pairCheck } from "../src/lib/pair";
+import { MAX_LIVE_ANONYMOUS_PAIR_CODES, MAX_LIVE_PAIR_CODES_PER_CLIENT, pairCheck, pairClientKey } from "../src/lib/pair";
 
 const AUTH = { Authorization: "Bearer test-owner-token-1234567890" };
 
@@ -66,6 +66,13 @@ describe("QR login pairing", () => {
     expect(expired.status).toBe(404);
   });
 
+  it("keys IPv6 clients by their /64 prefix", () => {
+    expect(pairClientKey("2001:db8:1:2::1")).toBe(pairClientKey("2001:0db8:0001:0002:ffff:ffff:ffff:ffff"));
+    expect(pairClientKey("2001:db8:1:2::1")).not.toBe(pairClientKey("2001:db8:1:3::1"));
+    expect(pairClientKey("::ffff:192.0.2.10")).toBe(pairClientKey("::ffff:c000:20a"));
+    expect(pairClientKey("192.0.2.10")).toBe("192.0.2.10");
+  });
+
   it("cancels a pairing session with its secret and caps anonymous starts per client", async () => {
     const session = await startPair();
     const wrong = await pairPost("/api/pair/cancel", { code: session.code, secret: "wrong" });
@@ -77,11 +84,30 @@ describe("QR login pairing", () => {
     expect(await (await pairPost("/api/pair/status", session)).json()).toEqual({ state: "expired" });
 
     const firstIp = { "CF-Connecting-IP": "198.51.100.1" };
-    for (let i = 0; i < MAX_LIVE_PAIR_CODES_PER_CLIENT; i++) await startPair(firstIp);
-    const blocked = await SELF.fetch("http://example.com/api/pair/start", { method: "POST", headers: firstIp });
-    expect(blocked.status).toBe(429);
+    const parallel = await Promise.all(
+      Array.from({ length: 15 }, () =>
+        SELF.fetch("http://example.com/api/pair/start", { method: "POST", headers: firstIp }),
+      ),
+    );
+    expect(parallel.filter((res) => res.status === 200)).toHaveLength(MAX_LIVE_PAIR_CODES_PER_CLIENT);
+    expect(parallel.filter((res) => res.status === 429)).toHaveLength(5);
     await startPair({ "CF-Connecting-IP": "198.51.100.2" });
     await startPair({ ...AUTH, ...firstIp });
+
+    const now = Date.now();
+    await env.DB.prepare(
+      `WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM seq WHERE x < ?)
+       INSERT INTO pair_codes (code, secret_hash, client_hash, created_at, expires_at)
+       SELECT printf('Glob%05d', x), ?, printf('client-%d', x), ?, ? FROM seq`,
+    )
+      .bind(MAX_LIVE_ANONYMOUS_PAIR_CODES, "0".repeat(64), now, now + 60_000)
+      .run();
+    const globalBlocked = await SELF.fetch("http://example.com/api/pair/start", {
+      method: "POST",
+      headers: { "CF-Connecting-IP": "198.51.100.3" },
+    });
+    expect(globalBlocked.status).toBe(429);
+    await startPair({ ...AUTH, "CF-Connecting-IP": "198.51.100.3" });
   });
 
   it("serves the public pairing page with the check code", async () => {

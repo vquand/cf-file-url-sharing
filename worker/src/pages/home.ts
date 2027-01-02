@@ -343,7 +343,14 @@ ${CLIPBOARD_BODY}
     otherQr.hidden = true;
     otherNote.textContent = "Creating QR code…";
     try {
-      const started = await fetch("/api/pair/start", { method: "POST" });
+      const started = await fetch("/api/pair/start", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token() },
+      });
+      if (started.status === 401) {
+        otherNote.textContent = REJECTED;
+        return;
+      }
       if (!started.ok) throw new Error();
       const data = await started.json();
       session = data;
