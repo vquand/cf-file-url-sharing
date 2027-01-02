@@ -37,7 +37,7 @@ function rangeNotSatisfiable(totalSize: number): Response {
 
 publicRoutes.get("/", () => htmlResponse(renderHomePage()));
 
-publicRoutes.get("/pair", () => htmlResponse(renderPairPage()));
+publicRoutes.get("/pair", (c) => htmlResponse(renderPairPage(c.req.query("code") ?? "")));
 
 publicRoutes.get("/add", (c) => {
   const mode = c.req.query("share");

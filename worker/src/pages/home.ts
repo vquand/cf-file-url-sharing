@@ -37,10 +37,12 @@ main[hidden]{display:none}
 footer{display:flex;align-items:center;gap:12px;padding-top:20px}
 footer .btn{padding:6px 14px;background:var(--card)}
 footer #upgrade[hidden],footer #login-other[hidden]{display:none}
-#login[hidden],#login-qr[hidden],#other-qr[hidden],#add[hidden]{display:none!important}
+#login[hidden],#login-qr[hidden],#login-qr-check[hidden],#other-qr[hidden],#add[hidden]{display:none!important}
 #login{display:grid;gap:12px}
 #login-actions{display:grid;gap:10px}
 #login-qr,#other-qr{justify-self:center;display:block;width:220px;height:220px;max-width:100%;border-radius:12px;background:#fff;image-rendering:pixelated}
+#login-qr-check{text-align:center;margin:0;font-size:.95rem}
+#login-qr-check strong{font-size:1.25rem;letter-spacing:.12em}
 #login-qr-note{text-align:center;font-size:.85rem;color:var(--muted)}
 @media (prefers-reduced-motion:no-preference){.sparks path{animation:rise 1.6s ease-out infinite}.sparks path+path{animation-delay:.5s}}
 @keyframes rise{0%{translate:0 5px;opacity:0}40%{opacity:1}100%{translate:0 -2px;opacity:0}}
@@ -96,6 +98,7 @@ ${CLIPBOARD_STYLE}`,
       <button class="btn btn-ghost" id="login-qr-start" type="button">Show login QR code</button>
     </div>
     <img id="login-qr" alt="Login QR code" width="220" height="220" hidden>
+    <p id="login-qr-check" hidden>Check code: <strong id="login-qr-code"></strong></p>
     <p id="login-qr-note" role="status"></p>
   </section>
   <details id="add">
@@ -172,12 +175,22 @@ ${CLIPBOARD_BODY}
     document.getElementById("login-other").hidden = !on;
     if (on) stopPair();
   }
+  function cancelPair(session) {
+    if (!session) return;
+    fetch("/api/pair/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: session.code, secret: session.secret }),
+    }).catch(() => {});
+  }
   let pairSession = null;
   let pairTimer = null;
   function stopPair() {
     clearTimeout(pairTimer);
     pairTimer = null;
+    const session = pairSession;
     pairSession = null;
+    cancelPair(session);
   }
 
   function row(item) {
@@ -252,14 +265,19 @@ ${CLIPBOARD_BODY}
       note.textContent = "Could not load the list";
     }
   }
+  async function fetchPairStatus(session) {
+    const res = await fetch("/api/pair/status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: session.code, secret: session.secret }),
+    });
+    return res.json();
+  }
   async function pollPair() {
     const session = pairSession;
     if (!session) return;
     try {
-      const res = await fetch(
-        "/api/pair/status?code=" + encodeURIComponent(session.code) + "&secret=" + encodeURIComponent(session.secret),
-      );
-      const data = await res.json();
+      const data = await fetchPairStatus(session);
       if (pairSession !== session) return;
       if (data.state === "approved" && data.token) {
         stopPair();
@@ -279,8 +297,11 @@ ${CLIPBOARD_BODY}
   async function startLoginQr() {
     stopPair();
     const img = document.getElementById("login-qr");
+    const check = document.getElementById("login-qr-check");
+    const checkCode = document.getElementById("login-qr-code");
     const qrNote = document.getElementById("login-qr-note");
     img.hidden = true;
+    check.hidden = true;
     qrNote.textContent = "Creating QR code…";
     try {
       const res = await fetch("/api/pair/start", { method: "POST" });
@@ -290,7 +311,9 @@ ${CLIPBOARD_BODY}
       pairSession = data;
       img.src = drawQr(url).toDataURL("image/png");
       img.hidden = false;
-      qrNote.textContent = "Scan this with the camera on a device where you are already logged in. It expires in 2 minutes.";
+      checkCode.textContent = data.check;
+      check.hidden = !data.check;
+      qrNote.textContent = "Scan this with the camera on a device where you are already logged in. The check code must match before approving. It expires in 2 minutes.";
       pollPair();
     } catch {
       qrNote.textContent = "Could not create a login QR code. Try again.";
@@ -299,29 +322,43 @@ ${CLIPBOARD_BODY}
   const otherDialog = document.getElementById("other-dialog");
   const otherQr = document.getElementById("other-qr");
   const otherNote = document.getElementById("other-note");
+  let otherSession = null;
+  function cancelOther() {
+    const session = otherSession;
+    otherSession = null;
+    cancelPair(session);
+  }
   async function createOtherQr() {
+    cancelOther();
     otherQr.hidden = true;
     otherNote.textContent = "Creating QR code…";
     try {
       const started = await fetch("/api/pair/start", { method: "POST" });
       if (!started.ok) throw new Error();
       const data = await started.json();
+      otherSession = data;
       const approved = await fetch("/api/pair/approve", {
         method: "POST",
         headers: { Authorization: "Bearer " + token(), "Content-Type": "application/json" },
         body: JSON.stringify({ code: data.code }),
       });
       if (approved.status === 401) {
+        cancelOther();
         otherNote.textContent = REJECTED;
         return;
       }
       if (!approved.ok) throw new Error();
-      if (!otherDialog.open) return;
-      const url = location.origin + "/pair?code=" + encodeURIComponent(data.code) + "&secret=" + encodeURIComponent(data.secret);
+      if (!otherDialog.open) {
+        cancelOther();
+        return;
+      }
+      // The secret stays in the fragment, which is never sent to the server.
+      const url = location.origin + "/pair?code=" + encodeURIComponent(data.code) + "#secret=" + encodeURIComponent(data.secret);
       otherQr.src = drawQr(url).toDataURL("image/png");
       otherQr.hidden = false;
       otherNote.textContent = "It works once and expires in 2 minutes.";
     } catch {
+      cancelOther();
       otherNote.textContent = "Could not create a QR code. Try again.";
     }
   }
@@ -405,6 +442,8 @@ ${CLIPBOARD_BODY}
     createOtherQr();
   });
   document.getElementById("other-new").addEventListener("click", createOtherQr);
+  otherDialog.addEventListener("close", cancelOther);
+  addEventListener("pagehide", cancelOther);
   document.getElementById("token-cancel").addEventListener("click", () => dialog.close());
   document.getElementById("token-form").addEventListener("submit", async (e) => {
     e.preventDefault();

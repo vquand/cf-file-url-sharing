@@ -28,7 +28,8 @@ app.use("/api/*", async (c, next) => {
   if (
     c.req.path.startsWith("/api/resolve/") ||
     c.req.path === "/api/pair/start" ||
-    c.req.path === "/api/pair/status"
+    c.req.path === "/api/pair/status" ||
+    c.req.path === "/api/pair/cancel"
   ) {
     await next();
     return;

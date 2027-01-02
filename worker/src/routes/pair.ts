@@ -1,8 +1,7 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { hashSecret, verifySecretHash } from "../lib/auth";
 import { generateId } from "../lib/id";
-
-export const PAIR_TTL_MS = 2 * 60 * 1000;
+import { MAX_LIVE_PAIR_CODES, PAIR_TTL_MS, pairCheck } from "../lib/pair";
 
 type PairRow = {
   code: string;
@@ -17,11 +16,40 @@ function randomSecret(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+function pairJson(c: Context<{ Bindings: Env }>, data: unknown, status = 200): Response {
+  return c.json(data, status as 200, { "Cache-Control": "no-store" });
+}
+
+async function readPairBody(c: Context<{ Bindings: Env }>): Promise<Record<string, unknown> | null> {
+  try {
+    const body: unknown = await c.req.json();
+    return body !== null && typeof body === "object" && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function stringField(body: Record<string, unknown> | null, key: string): string {
+  const value = body?.[key];
+  return typeof value === "string" ? value : "";
+}
+
 export const pairRoutes = new Hono<{ Bindings: Env }>();
 
 pairRoutes.post("/pair/start", async (c) => {
   const now = Date.now();
   await c.env.DB.prepare("DELETE FROM pair_codes WHERE expires_at <= ?").bind(now).run();
+  const live = await c.env.DB.prepare(
+    "SELECT COUNT(*) AS count FROM pair_codes WHERE expires_at > ?",
+  )
+    .bind(now)
+    .first<{ count: number }>();
+  if ((live?.count ?? 0) >= MAX_LIVE_PAIR_CODES) {
+    return pairJson(c, { error: "Too many login codes. Try again soon." }, 429);
+  }
+
   const code = generateId();
   const secret = randomSecret();
   const expiresAt = now + PAIR_TTL_MS;
@@ -30,13 +58,15 @@ pairRoutes.post("/pair/start", async (c) => {
   )
     .bind(code, await hashSecret(secret), now, expiresAt)
     .run();
-  return c.json({ code, secret, expires_at: expiresAt });
+  return pairJson(c, { code, secret, check: pairCheck(code), expires_at: expiresAt });
 });
 
-pairRoutes.get("/pair/status", async (c) => {
-  const code = c.req.query("code") ?? "";
-  const secret = c.req.query("secret") ?? "";
-  if (!code || !secret) return c.json({ state: "expired" });
+pairRoutes.post("/pair/status", async (c) => {
+  const body = await readPairBody(c);
+  if (!body) return pairJson(c, { error: "Invalid JSON body" }, 400);
+  const code = stringField(body, "code");
+  const secret = stringField(body, "secret");
+  if (!code || !secret) return pairJson(c, { state: "expired" });
 
   const row = await c.env.DB.prepare(
     "SELECT code, secret_hash, expires_at, approved_at FROM pair_codes WHERE code = ?",
@@ -48,10 +78,10 @@ pairRoutes.get("/pair/status", async (c) => {
     if (row && row.expires_at <= now) {
       await c.env.DB.prepare("DELETE FROM pair_codes WHERE code = ?").bind(code).run();
     }
-    return c.json({ state: "expired" });
+    return pairJson(c, { state: "expired" });
   }
-  if (!row.approved_at) return c.json({ state: "pending" });
-  if (!c.env.API_TOKEN) return c.json({ error: "API_TOKEN is not configured" }, 500);
+  if (!row.approved_at) return pairJson(c, { state: "pending" });
+  if (!c.env.API_TOKEN) return pairJson(c, { error: "API_TOKEN is not configured" }, 500);
 
   // One-time claim: the browser waiting for this code is now logged in.
   const claim = await c.env.DB.prepare(
@@ -59,19 +89,15 @@ pairRoutes.get("/pair/status", async (c) => {
   )
     .bind(code)
     .run();
-  if ((claim.meta.changes ?? 0) === 0) return c.json({ state: "expired" });
-  return c.json({ state: "approved", token: c.env.API_TOKEN });
+  if ((claim.meta.changes ?? 0) === 0) return pairJson(c, { state: "expired" });
+  return pairJson(c, { state: "approved", token: c.env.API_TOKEN });
 });
 
 pairRoutes.post("/pair/approve", async (c) => {
-  let body: { code?: unknown };
-  try {
-    body = await c.req.json();
-  } catch {
-    return c.json({ error: "Invalid JSON body" }, 400);
-  }
-  const code = typeof body.code === "string" ? body.code : "";
-  if (!code) return c.json({ error: "Missing code" }, 400);
+  const body = await readPairBody(c);
+  if (!body) return pairJson(c, { error: "Invalid JSON body" }, 400);
+  const code = stringField(body, "code");
+  if (!code) return pairJson(c, { error: "Missing code" }, 400);
 
   const now = Date.now();
   const res = await c.env.DB.prepare(
@@ -79,13 +105,29 @@ pairRoutes.post("/pair/approve", async (c) => {
   )
     .bind(now, code, now)
     .run();
-  if ((res.meta.changes ?? 0) > 0) return c.json({ ok: true });
+  if ((res.meta.changes ?? 0) > 0) return pairJson(c, { ok: true });
 
   const existing = await c.env.DB.prepare(
     "SELECT approved_at, expires_at FROM pair_codes WHERE code = ?",
   )
     .bind(code)
     .first<Pick<PairRow, "approved_at" | "expires_at">>();
-  if (existing && existing.expires_at > now && existing.approved_at) return c.json({ ok: true });
-  return c.json({ error: "QR code expired" }, 404);
+  if (existing && existing.expires_at > now && existing.approved_at) return pairJson(c, { ok: true });
+  return pairJson(c, { error: "QR code expired" }, 404);
+});
+
+pairRoutes.post("/pair/cancel", async (c) => {
+  const body = await readPairBody(c);
+  if (!body) return pairJson(c, { error: "Invalid JSON body" }, 400);
+  const code = stringField(body, "code");
+  const secret = stringField(body, "secret");
+  if (!code || !secret) return pairJson(c, { error: "Missing code" }, 400);
+
+  const row = await c.env.DB.prepare("SELECT secret_hash FROM pair_codes WHERE code = ?")
+    .bind(code)
+    .first<Pick<PairRow, "secret_hash">>();
+  if (row && (await verifySecretHash(secret, row.secret_hash))) {
+    await c.env.DB.prepare("DELETE FROM pair_codes WHERE code = ?").bind(code).run();
+  }
+  return pairJson(c, { ok: true });
 });
