@@ -1,3 +1,4 @@
+import { qrMatrix } from "../lib/qr";
 import { TOKEN_KEY } from "./add";
 import { CLIPBOARD_BODY, CLIPBOARD_SCRIPT, CLIPBOARD_STYLE } from "./clipboard";
 import { cloudIcon, SITE_ICONS } from "./icons";
@@ -18,6 +19,9 @@ const TOKEN_ICON = `<svg viewBox="-8 0 48 32" width="66" height="44" fill="none"
 <g style="stroke:var(--accent)" stroke-width="2"><path id="swap" d="M-2.5 23a10 10 0 0 1 0-13M-6.4 10.7-2.5 10v4"/><use href="#swap" transform="rotate(180 16 16.5)"/></g>
 </svg>`;
 
+/** A small QR code with a plus, for logging in another device. */
+const LOGIN_OTHER_ICON = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17.5 20.5h3.5v-3.5"/></svg>`;
+
 /** Public shell: the list is private, so the browser loads it with the saved owner token. */
 export function renderHomePage(): string {
   return renderLayout({
@@ -32,7 +36,12 @@ main[hidden]{display:none}
 #views [aria-pressed=true]{background:var(--bg);color:var(--fg)}
 footer{display:flex;align-items:center;gap:12px;padding-top:20px}
 footer .btn{padding:6px 14px;background:var(--card)}
-footer #upgrade[hidden]{display:none}
+footer #upgrade[hidden],footer #login-other[hidden]{display:none}
+#login[hidden],#login-qr[hidden],#other-qr[hidden],#add[hidden]{display:none!important}
+#login{display:grid;gap:12px}
+#login-actions{display:grid;gap:10px}
+#login-qr,#other-qr{justify-self:center;display:block;width:220px;height:220px;max-width:100%;border-radius:12px;background:#fff;image-rendering:pixelated}
+#login-qr-note{text-align:center;font-size:.85rem;color:var(--muted)}
 @media (prefers-reduced-motion:no-preference){.sparks path{animation:rise 1.6s ease-out infinite}.sparks path+path{animation-delay:.5s}}
 @keyframes rise{0%{translate:0 5px;opacity:0}40%{opacity:1}100%{translate:0 -2px;opacity:0}}
 #token-form{display:grid;gap:4px}
@@ -79,6 +88,16 @@ ${CLIPBOARD_STYLE}`,
 </nav>
 <main class="card" id="view-share">
   <div id="cloud">${nimbusSvg("loading")}</div>
+  <section id="login" hidden>
+    <h1>Log in</h1>
+    <p>Use your API token, or show a QR code and scan it with the camera on a device that is already logged in.</p>
+    <div id="login-actions">
+      <button class="btn btn-accent" id="login-token" type="button">Enter API token</button>
+      <button class="btn btn-ghost" id="login-qr-start" type="button">Show login QR code</button>
+    </div>
+    <img id="login-qr" alt="Login QR code" width="220" height="220" hidden>
+    <p id="login-qr-note" role="status"></p>
+  </section>
   <details id="add">
     <summary class="btn btn-accent">Add</summary>
     <nav>
@@ -94,6 +113,14 @@ ${CLIPBOARD_STYLE}`,
     <div id="stats" role="status"></div>
     <form method="dialog"><button class="btn btn-ghost">Close</button></form>
   </dialog>
+  <dialog id="other-dialog" aria-labelledby="other-title">
+    <h2 id="other-title">Log in another device</h2>
+    <p>Scan this code with the camera on the other device to log it in.</p>
+    <img id="other-qr" alt="QR code to log in another device" width="220" height="220" hidden>
+    <p id="other-note" role="status"></p>
+    <button class="btn btn-ghost" id="other-new" type="button">New QR code</button>
+    <form method="dialog"><button class="btn btn-ghost">Close</button></form>
+  </dialog>
   <dialog id="token-dialog" aria-labelledby="token-title">
     <h2 id="token-title">Change API token</h2>
     <form id="token-form">
@@ -107,7 +134,7 @@ ${CLIPBOARD_STYLE}`,
   <template id="trash"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></template>
 </main>
 ${CLIPBOARD_BODY}
-<footer><button class="btn btn-ghost" id="upgrade" type="button" title="Upgrade" aria-label="Upgrade" hidden>${UPGRADE_ICON}</button><button class="btn btn-ghost" id="change-token" type="button" title="Change API token" aria-label="Change API token">${TOKEN_ICON}</button></footer>`,
+<footer><button class="btn btn-ghost" id="upgrade" type="button" title="Upgrade" aria-label="Upgrade" hidden>${UPGRADE_ICON}</button><button class="btn btn-ghost" id="login-other" type="button" title="Log in another device" aria-label="Log in another device" hidden>${LOGIN_OTHER_ICON}</button><button class="btn btn-ghost" id="change-token" type="button" title="Change API token" aria-label="Change API token">${TOKEN_ICON}</button></footer>`,
     script: `
 (() => {
   const list = document.getElementById("list");
@@ -117,6 +144,41 @@ ${CLIPBOARD_BODY}
   const token = () => localStorage.getItem(KEY);
   const REJECTED = "Your saved API token was rejected. Tap the key button below to enter it again.";
   const api = (path, init) => fetch("/api" + path, { ...init, headers: { Authorization: "Bearer " + token() } });
+  // Wrangler bundles with esbuild keepNames, which wraps local functions with __name(fn, "name") inside qrMatrix.toString().
+  const __name = (fn) => fn;
+  const qrMatrix = ${qrMatrix.toString()};
+
+  function drawQr(text) {
+    const matrix = qrMatrix(text);
+    const quiet = 4;
+    const count = matrix.length + quiet * 2;
+    const scale = Math.max(6, Math.floor(640 / count));
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = count * scale;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#000";
+    for (let r = 0; r < matrix.length; r++) {
+      for (let c = 0; c < matrix[r].length; c++) {
+        if (matrix[r][c]) ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
+      }
+    }
+    return canvas;
+  }
+  function setLoggedIn(on) {
+    document.getElementById("login").hidden = on;
+    document.getElementById("add").hidden = !on;
+    document.getElementById("login-other").hidden = !on;
+    if (on) stopPair();
+  }
+  let pairSession = null;
+  let pairTimer = null;
+  function stopPair() {
+    clearTimeout(pairTimer);
+    pairTimer = null;
+    pairSession = null;
+  }
 
   function row(item) {
     const url = location.origin + item.short_path;
@@ -168,12 +230,16 @@ ${CLIPBOARD_BODY}
     return li;
   }
   async function load() {
-    if (!token()) return;
+    if (!token()) {
+      setLoggedIn(false);
+      return;
+    }
     try {
       const res = await api("/items");
       if (res.status === 401) {
         list.replaceChildren();
         note.textContent = REJECTED;
+        setLoggedIn(false);
         return;
       }
       if (!res.ok) throw new Error();
@@ -181,8 +247,82 @@ ${CLIPBOARD_BODY}
       const active = items.filter((i) => i.status === "active");
       list.replaceChildren(...active.map(row));
       note.textContent = active.length ? "" : "Nothing shared right now";
+      setLoggedIn(true);
     } catch {
       note.textContent = "Could not load the list";
+    }
+  }
+  async function pollPair() {
+    const session = pairSession;
+    if (!session) return;
+    try {
+      const res = await fetch(
+        "/api/pair/status?code=" + encodeURIComponent(session.code) + "&secret=" + encodeURIComponent(session.secret),
+      );
+      const data = await res.json();
+      if (pairSession !== session) return;
+      if (data.state === "approved" && data.token) {
+        stopPair();
+        localStorage.setItem(KEY, data.token);
+        document.getElementById("login-qr-note").textContent = "Logged in.";
+        reload();
+        return;
+      }
+      if (data.state !== "pending") {
+        stopPair();
+        document.getElementById("login-qr-note").textContent = "QR code expired. Tap Show login QR code again.";
+        return;
+      }
+    } catch {}
+    if (pairSession === session) pairTimer = setTimeout(pollPair, 1500);
+  }
+  async function startLoginQr() {
+    stopPair();
+    const img = document.getElementById("login-qr");
+    const qrNote = document.getElementById("login-qr-note");
+    img.hidden = true;
+    qrNote.textContent = "Creating QR code…";
+    try {
+      const res = await fetch("/api/pair/start", { method: "POST" });
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      const url = location.origin + "/pair?code=" + encodeURIComponent(data.code);
+      pairSession = data;
+      img.src = drawQr(url).toDataURL("image/png");
+      img.hidden = false;
+      qrNote.textContent = "Scan this with the camera on a device where you are already logged in. It expires in 2 minutes.";
+      pollPair();
+    } catch {
+      qrNote.textContent = "Could not create a login QR code. Try again.";
+    }
+  }
+  const otherDialog = document.getElementById("other-dialog");
+  const otherQr = document.getElementById("other-qr");
+  const otherNote = document.getElementById("other-note");
+  async function createOtherQr() {
+    otherQr.hidden = true;
+    otherNote.textContent = "Creating QR code…";
+    try {
+      const started = await fetch("/api/pair/start", { method: "POST" });
+      if (!started.ok) throw new Error();
+      const data = await started.json();
+      const approved = await fetch("/api/pair/approve", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token(), "Content-Type": "application/json" },
+        body: JSON.stringify({ code: data.code }),
+      });
+      if (approved.status === 401) {
+        otherNote.textContent = REJECTED;
+        return;
+      }
+      if (!approved.ok) throw new Error();
+      if (!otherDialog.open) return;
+      const url = location.origin + "/pair?code=" + encodeURIComponent(data.code) + "&secret=" + encodeURIComponent(data.secret);
+      otherQr.src = drawQr(url).toDataURL("image/png");
+      otherQr.hidden = false;
+      otherNote.textContent = "It works once and expires in 2 minutes.";
+    } catch {
+      otherNote.textContent = "Could not create a QR code. Try again.";
     }
   }
   const stats = document.getElementById("stats");
@@ -254,6 +394,17 @@ ${CLIPBOARD_BODY}
     newToken.value = tokenNote.textContent = "";
     dialog.showModal();
   });
+  document.getElementById("login-token").addEventListener("click", () => document.getElementById("change-token").click());
+  document.getElementById("login-qr-start").addEventListener("click", startLoginQr);
+  document.getElementById("login-other").addEventListener("click", () => {
+    if (!token()) {
+      document.getElementById("change-token").click();
+      return;
+    }
+    otherDialog.showModal();
+    createOtherQr();
+  });
+  document.getElementById("other-new").addEventListener("click", createOtherQr);
   document.getElementById("token-cancel").addEventListener("click", () => dialog.close());
   document.getElementById("token-form").addEventListener("submit", async (e) => {
     e.preventDefault();

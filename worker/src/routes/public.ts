@@ -9,6 +9,7 @@ import { renderGonePage } from "../pages/gone";
 import { renderHomePage } from "../pages/home";
 import { renderLoadingPage } from "../pages/loading";
 import { renderNotFoundPage } from "../pages/notfound";
+import { renderPairPage } from "../pages/pair";
 import { renderPlayerPage } from "../pages/player";
 import { renderTextPage } from "../pages/text";
 import type { ItemRow, ScanReport } from "../types";
@@ -35,6 +36,8 @@ function rangeNotSatisfiable(totalSize: number): Response {
 }
 
 publicRoutes.get("/", () => htmlResponse(renderHomePage()));
+
+publicRoutes.get("/pair", () => htmlResponse(renderPairPage()));
 
 publicRoutes.get("/add", (c) => {
   const mode = c.req.query("share");
