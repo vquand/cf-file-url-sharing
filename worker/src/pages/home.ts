@@ -181,6 +181,7 @@ ${CLIPBOARD_BODY}
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code: session.code, secret: session.secret }),
+      keepalive: true,
     }).catch(() => {});
   }
   let pairSession = null;
@@ -323,43 +324,58 @@ ${CLIPBOARD_BODY}
   const otherQr = document.getElementById("other-qr");
   const otherNote = document.getElementById("other-note");
   let otherSession = null;
+  let otherGeneration = 0;
   function cancelOther() {
+    otherGeneration++;
     const session = otherSession;
     otherSession = null;
     cancelPair(session);
   }
+  function discardOther(session) {
+    if (otherSession === session) cancelOther();
+    else cancelPair(session);
+  }
   async function createOtherQr() {
     cancelOther();
+    const generation = otherGeneration;
+    const current = () => generation === otherGeneration && otherDialog.open;
+    let session = null;
     otherQr.hidden = true;
     otherNote.textContent = "Creating QR code…";
     try {
       const started = await fetch("/api/pair/start", { method: "POST" });
       if (!started.ok) throw new Error();
       const data = await started.json();
-      otherSession = data;
+      session = data;
+      if (!current()) {
+        cancelPair(session);
+        return;
+      }
+      otherSession = session;
       const approved = await fetch("/api/pair/approve", {
         method: "POST",
         headers: { Authorization: "Bearer " + token(), "Content-Type": "application/json" },
-        body: JSON.stringify({ code: data.code }),
+        body: JSON.stringify({ code: session.code }),
       });
       if (approved.status === 401) {
-        cancelOther();
+        discardOther(session);
         otherNote.textContent = REJECTED;
         return;
       }
       if (!approved.ok) throw new Error();
-      if (!otherDialog.open) {
-        cancelOther();
+      if (!current()) {
+        discardOther(session);
         return;
       }
       // The secret stays in the fragment, which is never sent to the server.
-      const url = location.origin + "/pair?code=" + encodeURIComponent(data.code) + "#secret=" + encodeURIComponent(data.secret);
+      const url = location.origin + "/pair?code=" + encodeURIComponent(session.code) + "#secret=" + encodeURIComponent(session.secret);
       otherQr.src = drawQr(url).toDataURL("image/png");
       otherQr.hidden = false;
       otherNote.textContent = "It works once and expires in 2 minutes.";
     } catch {
-      cancelOther();
-      otherNote.textContent = "Could not create a QR code. Try again.";
+      const active = current();
+      if (session) discardOther(session);
+      if (active) otherNote.textContent = "Could not create a QR code. Try again.";
     }
   }
   const stats = document.getElementById("stats");

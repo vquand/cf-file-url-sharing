@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
-import { hashSecret, verifySecretHash } from "../lib/auth";
+import { hashSecret, verifyBearerToken, verifySecretHash } from "../lib/auth";
 import { generateId } from "../lib/id";
-import { MAX_LIVE_PAIR_CODES, PAIR_TTL_MS, pairCheck } from "../lib/pair";
+import { MAX_LIVE_PAIR_CODES_PER_CLIENT, PAIR_TTL_MS, pairCheck } from "../lib/pair";
 
 type PairRow = {
   code: string;
@@ -36,27 +36,43 @@ function stringField(body: Record<string, unknown> | null, key: string): string 
   return typeof value === "string" ? value : "";
 }
 
+async function isOwnerRequest(c: Context<{ Bindings: Env }>): Promise<boolean> {
+  const expected = c.env.API_TOKEN;
+  if (!expected) return false;
+  const header = c.req.header("Authorization") ?? "";
+  if (!header.startsWith("Bearer ")) return false;
+  return verifyBearerToken(header.slice(7).trim(), expected);
+}
+
 export const pairRoutes = new Hono<{ Bindings: Env }>();
 
 pairRoutes.post("/pair/start", async (c) => {
   const now = Date.now();
   await c.env.DB.prepare("DELETE FROM pair_codes WHERE expires_at <= ?").bind(now).run();
-  const live = await c.env.DB.prepare(
-    "SELECT COUNT(*) AS count FROM pair_codes WHERE expires_at > ?",
-  )
-    .bind(now)
-    .first<{ count: number }>();
-  if ((live?.count ?? 0) >= MAX_LIVE_PAIR_CODES) {
-    return pairJson(c, { error: "Too many login codes. Try again soon." }, 429);
+
+  // The owner's browser gets an unlimited code; anonymous requests are capped per client IP.
+  const owner = await isOwnerRequest(c);
+  let clientHash = "";
+  if (!owner) {
+    const ip = (c.req.header("CF-Connecting-IP") ?? "unknown").trim() || "unknown";
+    clientHash = await hashSecret(ip);
+    const live = await c.env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM pair_codes WHERE client_hash = ? AND expires_at > ?",
+    )
+      .bind(clientHash, now)
+      .first<{ count: number }>();
+    if ((live?.count ?? 0) >= MAX_LIVE_PAIR_CODES_PER_CLIENT) {
+      return pairJson(c, { error: "Too many login codes. Try again soon." }, 429);
+    }
   }
 
   const code = generateId();
   const secret = randomSecret();
   const expiresAt = now + PAIR_TTL_MS;
   await c.env.DB.prepare(
-    "INSERT INTO pair_codes (code, secret_hash, created_at, expires_at) VALUES (?, ?, ?, ?)",
+    "INSERT INTO pair_codes (code, secret_hash, client_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
   )
-    .bind(code, await hashSecret(secret), now, expiresAt)
+    .bind(code, await hashSecret(secret), clientHash, now, expiresAt)
     .run();
   return pairJson(c, { code, secret, check: pairCheck(code), expires_at: expiresAt });
 });
